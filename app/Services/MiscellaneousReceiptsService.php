@@ -13,53 +13,51 @@ use Illuminate\Validation\ValidationException;
 
 class MiscellaneousReceiptsService
 {
-    /**
-     * Create a new class instance.
-     */
     public function __construct(private readonly MiscellaneousReceipt $miscellaneousReceipt) {}
 
     public function getMiscellaneousReceipts()
     {
         return $this->miscellaneousReceipt->query()
             ->with(['miscellaneousInventory'])
-            ->where('user_id', auth()->id())
-            ->orderBy('updated_at', 'desc')->useFilters()->dynamicPaginate();
+            ->where('warehouse_id', $this->warehouseId())
+            ->orderBy('updated_at', 'desc')
+            ->useFilters()
+            ->dynamicPaginate();
     }
 
     public function storeMiscellaneousReceipt(array $data): MiscellaneousReceipt
     {
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             try {
-                return DB::transaction(function () use ($data) {
-                    $userId = auth()->id();
-
+                return DB::transaction(function () use ($data): MiscellaneousReceipt {
+                    $warehouseId = $this->warehouseId();
                     $receipt = $this->miscellaneousReceipt->create(
                         array_merge(
                             Arr::except($data, 'miscellaneous_inventory'),
-                            ['user_id' => $userId]
+                            ['warehouse_id' => $warehouseId]
                         )
                     );
 
                     $lines = $data['miscellaneous_inventory'];
-
                     $receipt->miscellaneousInventory()->createMany($lines);
 
                     foreach ($lines as $line) {
-                        // Use the quantity key your request actually sends.
                         $quantity = $line['quantity'];
 
                         $inventory = Inventory::query()
                             ->where('item_id', $line['item_id'])
                             ->where('uom_id', $line['uom_id'])
-//                            ->where('account_title_id', $line['account_title_id'])
-                            ->whereHas('stock', fn ($query) => $query->where('user_id', $userId))
+                            // The warehouse is stored on stocks, which owns the inventory rows.
+                            ->whereHas('stock', fn ($query) =>
+                            $query->where('warehouse_id', $warehouseId)
+                            )
                             ->lockForUpdate()
                             ->first();
 
                         if (! $inventory) {
                             throw ValidationException::withMessages([
                                 'miscellaneous_inventory' =>
-                                    "No existing inventory row found for item {$line['item_id']}.",
+                                    "No existing inventory row found for item {$line['item_id']} in this warehouse.",
                             ]);
                         }
 
@@ -80,45 +78,47 @@ class MiscellaneousReceiptsService
 
     public function findById(int $id): ?MiscellaneousReceipt
     {
-        return $this->miscellaneousReceipt->with(['miscellaneousInventory'])->find($id);
+        return $this->miscellaneousReceipt
+            ->with(['miscellaneousInventory'])
+            ->where('warehouse_id', $this->warehouseId())
+            ->find($id);
     }
 
     public function updateMiscellaneousReceipt(
         array $data,
         MiscellaneousReceipt $miscellaneousReceipt
     ): MiscellaneousReceipt {
-        return DB::transaction(function () use ($data, $miscellaneousReceipt) {
-            // Serialize concurrent edits of the same stock
-            $stock = $this->miscellaneousReceipt
+        return DB::transaction(function () use ($data, $miscellaneousReceipt): MiscellaneousReceipt {
+            $warehouseId = $this->warehouseId();
+
+            // Lock and scope the receipt to the authenticated user's warehouse.
+            $receipt = $this->miscellaneousReceipt
                 ->whereKey($miscellaneousReceipt->getKey())
+                ->where('warehouse_id', $warehouseId)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $stock->update(
+            $receipt->update(
                 array_merge(
                     Arr::except($data, 'miscellaneous_inventory'),
-                    ['user_id' => auth()->id()]
+                    ['warehouse_id' => $warehouseId]
                 )
             );
 
-            // Only touch lines if the client sent them
             if (array_key_exists('miscellaneous_inventory', $data)) {
-                $this->syncInventories(
-                    $stock,
-                    $data['miscellaneous_inventory']
-                );
+                $this->syncInventories($receipt, $data['miscellaneous_inventory'], $warehouseId);
             }
 
-            return $stock->load('miscellaneousInventory');
+            return $receipt->load('miscellaneousInventory');
         });
     }
 
     private function syncInventories(
-        MiscellaneousReceipt $stock,
-        array $lines
+        MiscellaneousReceipt $receipt,
+        array $lines,
+        int $warehouseId,
     ): void {
-        // Scoped to THIS stock
-        $existing = $stock->miscellaneousInventory()
+        $existing = $receipt->miscellaneousInventory()
             ->get()
             ->keyBy('id');
 
@@ -128,11 +128,8 @@ class MiscellaneousReceiptsService
             $id = $line['id'] ?? null;
 
             if ($id === null) {
-                $line['user_id'] = auth()->id();
-
-                $keepIds[] = $stock->miscellaneousInventory()
-                    ->create($line)->id;
-
+                $line['warehouse_id'] = $warehouseId;
+                $keepIds[] = $receipt->miscellaneousInventory()->create($line)->id;
                 continue;
             }
 
@@ -141,23 +138,30 @@ class MiscellaneousReceiptsService
                     ->setModel(MiscellaneousInventory::class, [$id]);
 
             $inventory->update(Arr::except($line, 'id'));
-
             $keepIds[] = $inventory->id;
         }
 
-        // Soft-delete lines the client removed
-        $stock->miscellaneousInventory()
+        $receipt->miscellaneousInventory()
             ->whereNotIn('id', $keepIds)
             ->delete();
     }
 
     public function deleteMiscellaneousReceipt(int $id): void
     {
-        $receipt = $this->miscellaneousReceipt->withTrashed()->find($id);
+        $receipt = $this->miscellaneousReceipt
+            ->withTrashed()
+            ->where('warehouse_id', $this->warehouseId())
+            ->findOrFail($id);
+
         if ($receipt->trashed()) {
             $receipt->restore();
         } else {
             $receipt->delete();
         }
+    }
+
+    private function warehouseId(): int
+    {
+        return (int) auth()->user()->warehouses()->firstOrFail()->getKey();
     }
 }

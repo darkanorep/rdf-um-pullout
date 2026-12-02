@@ -13,14 +13,19 @@ use Illuminate\Support\Facades\DB;
 
 class StockService
 {
-    public function __construct(private readonly Stock $stock) {}
+    private $wareHouseID;
+    public function __construct(private readonly Stock $stock) {
+        $this->wareHouseID = auth()->user()?->warehouses()->first()?->id;
+    }
 
     public function getStock()
     {
         return $this->stock->query()
-            ->with(['inventories'])
-            ->where('user_id', auth()->id())
-            ->orderBy('updated_at', 'desc')->useFilters()->dynamicPaginate();
+            ->with('inventories')
+            ->where('warehouse_id', $this->wareHouseID)
+            ->orderBy('updated_at', 'desc')
+            ->useFilters()
+            ->dynamicPaginate();
     }
 
     public function storeStock(array $data): Stock
@@ -31,7 +36,7 @@ class StockService
                     $stock = $this->stock->create(
                         array_merge(
                             Arr::except($data, 'inventory'),
-                            ['user_id' => auth()->id()]
+                            ['warehouse_id' => auth()->user()?->warehouses()->first()?->id,]
                         )
                     );
 
@@ -93,7 +98,7 @@ class StockService
             $id = $line['id'] ?? null;
 
             if ($id === null) {
-                $line['user_id'] = auth()->id();
+                $line['warehouse_id'] = $this->wareHouseID;
 
                 $keepIds[] = $stock->inventories()->create($line)->id;
 
@@ -123,6 +128,7 @@ class StockService
 
     public function getStockOnHand()
     {
+
         $movedQuantity = <<<'SQL'
         COALESCE((
             SELECT SUM(mi.quantity)
@@ -139,7 +145,7 @@ class StockService
         );
 
         $stocks = $this->stock->query()
-            ->where('user_id', auth()->id())
+            ->where('warehouse_id', $this->wareHouseID)
             ->whereHas('inventories', $hasRemainingStock)
             ->with([
                 'inventories' => static function ($query) use (

@@ -12,22 +12,25 @@ class MiscellaneousController extends Controller
 {
     public function __construct(private readonly MiscellaneousService $miscellaneous) {}
 
-    public function index() {
+    public function index()
+    {
         $miscellaneous = $this->miscellaneous->getMiscellaneous();
 
         if ($miscellaneous->isEmpty()) {
-            return $this->responseNotFound(message: 'No stocks found.');
+            return $this->responseNotFound(message: 'No miscellaneous issues found.');
         }
 
         return $miscellaneous instanceof LengthAwarePaginator
-            ? $miscellaneous->through(fn($item) => new MiscellaneousResource($item))
-            : $this->responseSuccess('Miscellaneous issue retrieved successfully.', MiscellaneousResource::collection($miscellaneous));
+            ? $miscellaneous->through(fn ($item) => new MiscellaneousResource($item))
+            : $this->responseSuccess(
+                'Miscellaneous issues retrieved successfully.',
+                MiscellaneousResource::collection($miscellaneous),
+            );
     }
 
     public function store(MiscellaneousRequest $request)
     {
-        $data = $request->validated();
-        $miscellaneous = $this->miscellaneous->storeMiscellaneous($data);
+        $miscellaneous = $this->miscellaneous->storeMiscellaneous($request->validated());
 
         return response()->json([
             'message' => 'Miscellaneous issue created successfully.',
@@ -35,7 +38,8 @@ class MiscellaneousController extends Controller
         ], 201);
     }
 
-    public function show(int $id) {
+    public function show(int $id)
+    {
         $miscellaneous = $this->miscellaneous->findById($id);
 
         if (! $miscellaneous) {
@@ -44,17 +48,20 @@ class MiscellaneousController extends Controller
 
         return $this->responseSuccess(
             message: 'Miscellaneous issue retrieved successfully.',
-            data: new MiscellaneousResource($miscellaneous)
+            data: new MiscellaneousResource($miscellaneous),
         );
     }
 
-    public function update(MiscellaneousRequest $request, Miscellaneous $miscellaneous) {
-        $data = $request->validated();
-        $updatedMiscellaneous = $this->miscellaneous->updateMiscellaneous($data, $miscellaneous);
+    public function update(MiscellaneousRequest $request, Miscellaneous $miscellaneous)
+    {
+        $updatedMiscellaneous = $this->miscellaneous->updateMiscellaneous(
+            $request->validated(),
+            $miscellaneous,
+        );
 
         return $this->responseAccepted(
             message: 'Miscellaneous issue updated successfully.',
-            data: new MiscellaneousResource($updatedMiscellaneous)
+            data: new MiscellaneousResource($updatedMiscellaneous),
         );
     }
 

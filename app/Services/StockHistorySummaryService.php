@@ -14,18 +14,15 @@ class StockHistorySummaryService
     public function __construct(private readonly Stock $stock) {}
 
     /**
-     * Return current stock on hand for the authenticated user. When requested,
-     * attach transaction detail for the item groups on the current page.
+     * Return current stock on hand for the authenticated user's warehouse.
+     * When requested, attach transaction detail for the items on the current page.
      */
     public function getStockOnHandSummary(
         bool $includeHistory = false
     ): LengthAwarePaginator|SupportCollection
     {
-        $userId = auth()->id();
-
-        abort_unless($userId, 401, 'Authentication is required.');
-
-        $summary = $this->stockHistorySummaryQuery((int) $userId)->dynamicPaginate();
+        $warehouseId = $this->warehouseId();
+        $summary = $this->stockHistorySummaryQuery($warehouseId)->dynamicPaginate();
 
         if (! $includeHistory || $summary->isEmpty()) {
             return $summary;
@@ -36,7 +33,7 @@ class StockHistorySummaryService
             : $summary;
         $itemIds = $rows->pluck('item_id')->unique()->values()->all();
 
-        $events = $this->historyEventsQuery((int) $userId, $itemIds)->get();
+        $events = $this->historyEventsQuery($itemIds, $warehouseId)->get();
         $eventsByItem = $events->groupBy('item_id');
 
         $rows->transform(function ($row) use ($eventsByItem) {
@@ -79,10 +76,10 @@ class StockHistorySummaryService
         ?int $perPage = null,
         bool $includeHistory = false,
     ): LengthAwarePaginator {
-        abort_unless(auth()->id(), 401, 'Authentication is required.');
+        abort_unless(auth()->user(), 401, 'Authentication is required.');
 
         $perPage = min(100, max(1, $perPage ?? (int) request()->input('per_page', 15)));
-        $summary = $this->stockHistorySummaryQuery(null, $warehouseId);
+        $summary = $this->stockHistorySummaryQuery($warehouseId);
 
         $warehousePage = DB::query()
             ->fromSub($summary, 'user_item_summary')
@@ -125,7 +122,7 @@ class StockHistorySummaryService
             ->values()
             ->all();
         $eventsByWarehouseItem = $includeHistory && $itemIds !== []
-            ? $this->historyEventsQuery(null, $itemIds, $warehouseId)
+            ? $this->historyEventsQuery($itemIds, $warehouseId)
                 ->get()
                 ->groupBy(fn ($event) => $event->warehouse_id.':'.$event->item_id)
             : collect();
@@ -202,8 +199,8 @@ class StockHistorySummaryService
         return $warehousePage;
     }
 
-    /** Full summary query shared by the API and Excel export; it is not paginated. */
-    public function stockHistorySummaryQuery(?int $userId = null, ?int $warehouseId = null): EloquentBuilder
+    /** Full warehouse summary query shared by the API and Excel export; it is not paginated. */
+    public function stockHistorySummaryQuery(?int $warehouseId = null): EloquentBuilder
     {
         $movedQuantities = DB::table('move_inventories as mi')
             ->select('mi.inventory_id')
@@ -228,7 +225,7 @@ class StockHistorySummaryService
             )
             ->whereNull('i.deleted_at')
             ->whereNull('s.deleted_at')
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 'stock_on_hand' AS movement_type,
                 CASE WHEN COALESCE(i.quantity_on_hand, 0) - COALESCE(mv.moved_quantity, 0) > 0
                     THEN COALESCE(i.quantity_on_hand, 0) - COALESCE(mv.moved_quantity, 0)
@@ -243,12 +240,12 @@ class StockHistorySummaryService
                     ->from('transfer_items as ti')
                     ->whereColumn('ti.received_inventory_id', 'i.id');
             })
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 'received' AS movement_type, COALESCE(i.actual_received, 0) AS quantity");
 
         $miscReceipt = DB::table('miscellaneous_inventories as mi')
             ->join('miscellaneous_receipts as mr', 'mr.id', '=', 'mi.misc_receipt_id')
-            ->selectRaw("mr.user_id AS user_id, mi.item_id, mi.uom_id, mi.account_title_id,
+            ->selectRaw("mr.warehouse_id AS warehouse_id, mi.item_id, mi.uom_id, mi.account_title_id,
                 'misc_receipt' AS movement_type, mi.quantity AS quantity");
 
         $miscIssue = DB::table('miscellaneous_issues as issue')
@@ -257,7 +254,7 @@ class StockHistorySummaryService
             ->join('stocks as s', 's.id', '=', 'i.stock_id')
             ->whereNull('i.deleted_at')
             ->whereNull('s.deleted_at')
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 'misc_issue' AS movement_type, issue.quantity AS quantity");
 
         $moveOrder = DB::table('move_inventories as mi')
@@ -266,7 +263,7 @@ class StockHistorySummaryService
             ->whereNull('mi.deleted_at')
             ->whereNull('i.deleted_at')
             ->whereNull('s.deleted_at')
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 'move_order' AS movement_type, mi.quantity AS quantity");
 
         $transferIn = DB::table('transfer_items as ti')
@@ -276,7 +273,7 @@ class StockHistorySummaryService
             ->where('bw.status', 'accepted')
             ->whereNull('bw.deleted_at')
             ->whereNull('t.deleted_at')
-            ->selectRaw("bw.transferred_to AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("bw.transferred_to AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 'transfer_in' AS movement_type, ti.quantity AS quantity");
 
         $transferOut = DB::table('bonded_items as bi')
@@ -285,7 +282,7 @@ class StockHistorySummaryService
             ->whereIn('bw.status', ['pending', 'accepted'])
             ->whereNull('bw.deleted_at')
             ->whereNull('i.deleted_at')
-            ->selectRaw("bw.transferred_by AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("bw.transferred_by AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 'transfer_out' AS movement_type, bi.quantity AS quantity");
 
         $movements = $currentStock
@@ -298,7 +295,7 @@ class StockHistorySummaryService
 
         $totals = DB::query()
             ->fromSub($movements, 'm')
-            ->select(['m.user_id', 'm.item_id'])
+            ->select(['m.warehouse_id', 'm.item_id'])
             ->selectRaw("SUM(CASE WHEN m.movement_type = 'received' THEN m.quantity ELSE 0 END) AS received")
             ->selectRaw("SUM(CASE WHEN m.movement_type = 'misc_receipt' THEN m.quantity ELSE 0 END) AS misc_receipt")
             ->selectRaw("SUM(CASE WHEN m.movement_type = 'misc_issue' THEN m.quantity ELSE 0 END) AS misc_issue")
@@ -306,22 +303,18 @@ class StockHistorySummaryService
             ->selectRaw("SUM(CASE WHEN m.movement_type = 'transfer_in' THEN m.quantity ELSE 0 END) AS transfer_in")
             ->selectRaw("SUM(CASE WHEN m.movement_type = 'transfer_out' THEN m.quantity ELSE 0 END) AS transfer_out")
             ->selectRaw("SUM(CASE WHEN m.movement_type = 'stock_on_hand' THEN m.quantity ELSE 0 END) AS stock_on_hand")
-            ->groupBy('m.user_id', 'm.item_id');
+            ->groupBy('m.warehouse_id', 'm.item_id');
 
         $formatted = DB::query()
             ->fromSub($totals, 'summary')
-            ->join('users as u', 'u.id', '=', 'summary.user_id')
+            ->join('warehouses as warehouse', 'warehouse.id', '=', 'summary.warehouse_id')
             ->join('items as item', 'item.id', '=', 'summary.item_id')
             ->leftJoin('categories as item_category', 'item_category.id', '=', 'item.category_id')
             ->leftJoin('unit_of_measurements as item_uom', 'item_uom.id', '=', 'item.uom_id')
-            ->leftJoin('warehouses as warehouse', 'warehouse.id', '=', 'u.warehouse_id')
             ->select([
-                'summary.user_id',
-                'u.first_name',
-                'u.last_name',
+                'summary.warehouse_id',
                 'summary.item_id as id',
                 'summary.item_id',
-                'u.warehouse_id as warehouse_id',
                 'warehouse.code as warehouse_code',
                 'warehouse.name as warehouse_name',
                 'item.code as item_code',
@@ -343,22 +336,18 @@ class StockHistorySummaryService
             ->fromSub($formatted, 'stock_summary')
             ->select('stock_summary.*')
             ->when(
-                $userId !== null,
-                fn ($query) => $query->where('stock_summary.user_id', $userId)
-            )
-            ->when(
                 $warehouseId !== null,
                 fn ($query) => $query->where('stock_summary.warehouse_id', $warehouseId)
             )
             ->useFilters()
-            ->orderBy('stock_summary.last_name')
+            ->orderBy('stock_summary.warehouse_name')
             ->orderBy('stock_summary.item_name');
     }
 
-    /** Item-level movement totals for all users assigned to one warehouse. */
+    /** Item-level movement totals for one or more warehouses. */
     public function stockWarehouseItemSummaryQuery(?int $warehouseId = null, ?array $warehouseIds = null): QueryBuilder
     {
-        $summary = $this->stockHistorySummaryQuery(null, $warehouseId);
+        $summary = $this->stockHistorySummaryQuery($warehouseId);
 
         return DB::query()
             ->fromSub($summary, 'user_item_summary')
@@ -398,20 +387,20 @@ class StockHistorySummaryService
     }
 
     /** Backward-compatible alias for callers that only need the balance query. */
-    public function stockOnHandQuery(int $userId): EloquentBuilder
+    public function stockOnHandQuery(int $warehouseId): EloquentBuilder
     {
-        return $this->stockHistorySummaryQuery($userId);
+        return $this->stockHistorySummaryQuery($warehouseId);
     }
 
     /**
      * Detailed events for the summary page. All source branches return the
      * same columns so they can be combined with UNION ALL.
      */
-    private function historyEventsQuery(?int $userId, array $itemIds, ?int $warehouseId = null): QueryBuilder
+    private function historyEventsQuery(array $itemIds, ?int $warehouseId = null): QueryBuilder
     {
         if ($itemIds === []) {
             return DB::query()->fromSub(DB::table('inventories')->whereRaw('1 = 0'), 'empty_history')
-                ->selectRaw('NULL AS user_id, NULL AS item_id, NULL AS uom_id, NULL AS account_title_id,
+                ->selectRaw('NULL AS warehouse_id, NULL AS item_id, NULL AS uom_id, NULL AS account_title_id,
                     NULL AS event_date, NULL AS movement_type, NULL AS reference_id,
                     0 AS quantity_in, 0 AS quantity_out, NULL AS remarks')
                 ->whereRaw('1 = 0');
@@ -427,26 +416,26 @@ class StockHistorySummaryService
                     ->from('transfer_items as ti')
                     ->whereColumn('ti.received_inventory_id', 'i.id');
             })
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 s.received_date AS event_date, 'receiving' AS movement_type,
                 s.id AS reference_id, COALESCE(i.actual_received, 0) AS quantity_in,
                 0 AS quantity_out, s.remarks AS remarks");
 
         $miscReceipts = DB::table('miscellaneous_inventories as mi')
             ->join('miscellaneous_receipts as mr', 'mr.id', '=', 'mi.misc_receipt_id')
-            ->selectRaw("mr.user_id AS user_id, mi.item_id, mi.uom_id, mi.account_title_id,
+            ->selectRaw("mr.warehouse_id AS warehouse_id, mi.item_id, mi.uom_id, mi.account_title_id,
                 mr.transaction_date AS event_date, 'misc_receipt' AS movement_type,
                 mr.id AS reference_id, mi.quantity AS quantity_in, 0 AS quantity_out,
                 mr.remarks AS remarks");
 
-        // Attribute issues to the inventory owner, not the user who recorded them.
+        // Attribute issues to the warehouse that owns the source stock.
         $miscIssues = DB::table('miscellaneous_issues as issue')
             ->join('miscellaneous as misc', 'misc.id', '=', 'issue.miscellaneous_id')
             ->join('inventories as i', 'i.id', '=', 'issue.inventory_id')
             ->join('stocks as s', 's.id', '=', 'i.stock_id')
             ->whereNull('i.deleted_at')
             ->whereNull('s.deleted_at')
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 misc.date AS event_date, 'misc_issue' AS movement_type,
                 misc.id AS reference_id, 0 AS quantity_in, issue.quantity AS quantity_out,
                 misc.remarks AS remarks");
@@ -457,7 +446,7 @@ class StockHistorySummaryService
             ->whereNull('mi.deleted_at')
             ->whereNull('i.deleted_at')
             ->whereNull('s.deleted_at')
-            ->selectRaw("s.user_id AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("s.warehouse_id AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 mi.created_at AS event_date, 'move_order' AS movement_type,
                 mi.id AS reference_id, 0 AS quantity_in, mi.quantity AS quantity_out,
                 NULL AS remarks");
@@ -469,7 +458,7 @@ class StockHistorySummaryService
             ->where('bw.status', 'accepted')
             ->whereNull('bw.deleted_at')
             ->whereNull('t.deleted_at')
-            ->selectRaw("bw.transferred_to AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("bw.transferred_to AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 COALESCE(t.accepted_at, bw.release_date) AS event_date,
                 'transfer_in' AS movement_type, t.id AS reference_id,
                 ti.quantity AS quantity_in, 0 AS quantity_out, bw.remarks AS remarks");
@@ -481,7 +470,7 @@ class StockHistorySummaryService
             ->whereIn('bw.status', ['pending', 'accepted'])
             ->whereNull('bw.deleted_at')
             ->whereNull('i.deleted_at')
-            ->selectRaw("bw.transferred_by AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("bw.transferred_by AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 bw.transfer_date AS event_date, 'transfer_out' AS movement_type,
                 bw.id AS reference_id, 0 AS quantity_in, bi.quantity AS quantity_out,
                 bw.remarks AS remarks");
@@ -492,7 +481,7 @@ class StockHistorySummaryService
             ->where('bw.status', 'rejected')
             ->whereNull('bw.deleted_at')
             ->whereNull('i.deleted_at')
-            ->selectRaw("bw.transferred_by AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("bw.transferred_by AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 bw.transfer_date AS event_date, 'transfer_rejected' AS movement_type,
                 bw.id AS reference_id, 0 AS quantity_in, bi.quantity AS quantity_out,
                 bw.rejection_reason AS remarks");
@@ -503,7 +492,7 @@ class StockHistorySummaryService
             ->where('bw.status', 'rejected')
             ->whereNull('bw.deleted_at')
             ->whereNull('i.deleted_at')
-            ->selectRaw("bw.transferred_by AS user_id, i.item_id, i.uom_id, i.account_title_id,
+            ->selectRaw("bw.transferred_by AS warehouse_id, i.item_id, i.uom_id, i.account_title_id,
                 COALESCE(bw.decided_at, bw.updated_at) AS event_date,
                 'transfer_return' AS movement_type, bw.id AS reference_id,
                 bi.quantity AS quantity_in, 0 AS quantity_out, bw.rejection_reason AS remarks");
@@ -519,10 +508,8 @@ class StockHistorySummaryService
 
         return DB::query()
             ->fromSub($union, 'history')
-            ->join('users as history_user', 'history_user.id', '=', 'history.user_id')
-            ->select('history.*', 'history_user.warehouse_id')
-            ->when($userId !== null, fn ($query) => $query->where('history.user_id', $userId))
-            ->when($warehouseId !== null, fn ($query) => $query->where('history_user.warehouse_id', $warehouseId))
+            ->select('history.*')
+            ->when($warehouseId !== null, fn ($query) => $query->where('history.warehouse_id', $warehouseId))
             ->whereIn('history.item_id', $itemIds)
             ->orderBy('history.event_date')
             ->orderBy('history.reference_id');
@@ -551,4 +538,12 @@ class StockHistorySummaryService
                 STR_PAD_LEFT,
             );
     }
+
+    private function warehouseId(): int
+    {
+        abort_unless(auth()->user(), 401, 'Authentication is required.');
+
+        return (int) auth()->user()->warehouses()->firstOrFail()->getKey();
+    }
 }
+

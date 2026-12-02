@@ -12,15 +12,16 @@ class TransferController extends Controller
 {
     public function __construct(private readonly TransferService $transfers) {}
 
-    public function index(Request $request)
+    public function index(Request $request): JsonResponse
     {
         $filters = $request->validate([
             'status' => ['nullable', 'in:pending,accepted,rejected'],
             'direction' => ['nullable', 'in:all,incoming,outgoing'],
         ]);
 
-        $results = $this->transfers->listForUser(
-            $request->user(),
+        $warehouse = $request->user()->warehouses()->firstOrFail();
+        $results = $this->transfers->listForWarehouse(
+            $warehouse,
             $filters['status'] ?? null,
             $filters['direction'] ?? 'all',
         );
@@ -41,21 +42,22 @@ class TransferController extends Controller
             return response()->json(array_merge($response, $results->toArray()));
         }
 
-        return $results;
+        return response()->json(array_merge($response, ['data' => $results]));
     }
 
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'transferred_to' => ['required', 'integer', 'exists:users,id'],
+            'transferred_to' => ['required', 'integer', 'exists:warehouses,id'],
             'remarks' => ['nullable', 'string', 'max:2000'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.inventory_id' => ['required', 'integer', 'distinct', 'exists:inventories,id'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'decimal:0,3'],
         ]);
 
+        $senderWarehouse = $request->user()->warehouses()->firstOrFail();
         $transferRequest = $this->transfers->requestTransfer(
-            $request->user(),
+            $senderWarehouse,
             (int) $data['transferred_to'],
             $data['items'],
             $data['remarks'] ?? null,
@@ -64,19 +66,22 @@ class TransferController extends Controller
         return response()->json(['data' => $transferRequest], 201);
     }
 
-    public function show(Request $request, int $id)
+    public function show(Request $request, int $id): JsonResponse
     {
-        $transfer = $this->transfers->showById($id, $request->user());
+        $warehouse = $request->user()->warehouses()->firstOrFail();
+        $transfer = $this->transfers->showById($id, $warehouse);
 
-        return $this->responseSuccess(
-            'Transfer retrieved successfully.',
-            $transfer
-        );
+        return $this->responseSuccess('Transfer retrieved successfully.', $transfer);
     }
 
     public function accept(Request $request, BondedWarehouse $bondedWarehouse): JsonResponse
     {
-        $transfer = $this->transfers->accept($bondedWarehouse, $request->user());
+        $warehouse = $request->user()->warehouses()->firstOrFail();
+        $transfer = $this->transfers->accept(
+            $bondedWarehouse,
+            $warehouse,
+            $request->user(),
+        );
 
         return response()->json(['data' => $transfer], 200);
     }
@@ -87,7 +92,13 @@ class TransferController extends Controller
             'reason' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        $result = $this->transfers->reject($bondedWarehouse, $request->user(), $data['reason'] ?? null);
+        $warehouse = $request->user()->warehouses()->firstOrFail();
+        $result = $this->transfers->reject(
+            $bondedWarehouse,
+            $warehouse,
+            $request->user(),
+            $data['reason'] ?? null,
+        );
 
         return response()->json(['data' => $result], 200);
     }

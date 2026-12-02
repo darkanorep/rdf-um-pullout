@@ -11,15 +11,18 @@ use Illuminate\Validation\ValidationException;
 
 class MoveOrderService
 {
+    private $wareHouseID;
     public function __construct(
         private readonly MoveOrder $moveOrder
-    ) {}
+    ) {
+        $this->wareHouseID = auth()->user()?->warehouses()->first()?->id;
+    }
 
     public function getMoveOrders()
     {
         return $this->moveOrder->query()
             ->with('moveInventory')
-            ->where('user_id', auth()->id())
+            ->where('warehouse_id', $this->wareHouseID)
             ->orderByDesc('updated_at')
             ->useFilters()
             ->dynamicPaginate();
@@ -31,7 +34,7 @@ class MoveOrderService
             $moveOrder = $this->moveOrder->create(
                 array_merge(
                     Arr::except($data, ['move_inventory']),
-                    ['user_id' => auth()->id()]
+                    ['warehouse_id' => $this->wareHouseID]
                 )
             );
 
@@ -61,7 +64,7 @@ class MoveOrderService
             $lockedMoveOrder->update(
                 array_merge(
                     Arr::except($data, ['move_inventory']),
-                    ['user_id' => auth()->id()]
+                    ['warehouse_id' => $this->wareHouseID]
                 )
             );
 
