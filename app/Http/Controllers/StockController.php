@@ -77,12 +77,22 @@ class StockController extends Controller
         );
     }
 
-    public function getStockOnHand()
+    public function getStockOnHand(Request $request)
     {
-        $stockOnHand = $this->stockService->getStockOnHand();
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $stockOnHand = $this->stockService->getStockOnHand($warehouseId);
 
         if ($stockOnHand->isEmpty()) {
-            return $this->responseNotFound(message: 'No stock on hand found.');
+            return $this->responseNotFound(
+                message: 'No stock on hand found.'
+            );
         }
 
         return $this->responseSuccess(

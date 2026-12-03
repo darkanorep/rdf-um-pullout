@@ -23,7 +23,7 @@ class MiscellaneousRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
             'date' => ['required', 'date'],
             'transaction_type' => ['required', 'string'],
             'remarks' => ['nullable', 'string'],

@@ -117,7 +117,7 @@ class MoveOrderService
         array $lines
     ): void {
         foreach ($lines as $index => $line) {
-            $quantityLeft = round((float) $line['quantity'], 3);
+            $quantityRequested = round((float) $line['quantity'], 3);
 
             $inventories = Inventory::query()
                 ->join('stocks', 'stocks.id', '=', 'inventories.stock_id')
@@ -128,6 +128,9 @@ class MoveOrderService
                 ->select('inventories.*')
                 ->lockForUpdate()
                 ->get();
+
+            $availableByInventory = [];
+            $totalAvailable = 0.0;
 
             foreach ($inventories as $inventory) {
                 $alreadyMoved = (float) MoveInventory::query()
@@ -144,6 +147,25 @@ class MoveOrderService
                     continue;
                 }
 
+                $availableByInventory[] = [$inventory, $available];
+                $totalAvailable = round($totalAvailable + $available, 3);
+            }
+
+            // Zero available stock is allowed; positive but insufficient stock is not.
+            if ($totalAvailable > 0 && $totalAvailable < $quantityRequested) {
+                throw ValidationException::withMessages([
+                    "move_inventory.{$index}.quantity" =>
+                        'The requested quantity exceeds the available stock for this item.',
+                ]);
+            }
+
+            if ($totalAvailable <= 0) {
+                continue;
+            }
+
+            $quantityLeft = $quantityRequested;
+
+            foreach ($availableByInventory as [$inventory, $available]) {
                 $allocated = round(min($available, $quantityLeft), 3);
 
                 $moveOrder->moveInventory()->create([
@@ -157,13 +179,8 @@ class MoveOrderService
                     break;
                 }
             }
-
-            if ($quantityLeft > 0) {
-                throw ValidationException::withMessages([
-                    "move_inventory.{$index}.quantity" =>
-                        'The requested quantity exceeds the available stock for this item.',
-                ]);
-            }
         }
     }
 }
+
+

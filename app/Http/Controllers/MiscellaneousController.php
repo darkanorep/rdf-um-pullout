@@ -6,22 +6,35 @@ use App\Http\Requests\MiscellaneousRequest;
 use App\Http\Resources\MiscellaneousResource;
 use App\Models\Miscellaneous;
 use App\Services\MiscellaneousService;
+use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 
 class MiscellaneousController extends Controller
 {
     public function __construct(private readonly MiscellaneousService $miscellaneous) {}
 
-    public function index()
+    public function index(Request $request)
     {
-        $miscellaneous = $this->miscellaneous->getMiscellaneous();
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $miscellaneous = $this->miscellaneous->getMiscellaneous($warehouseId);
 
         if ($miscellaneous->isEmpty()) {
-            return $this->responseNotFound(message: 'No miscellaneous issues found.');
+            return $this->responseNotFound(
+                message: 'No miscellaneous issues found.'
+            );
         }
 
         return $miscellaneous instanceof LengthAwarePaginator
-            ? $miscellaneous->through(fn ($item) => new MiscellaneousResource($item))
+            ? $miscellaneous->through(
+                fn ($item) => new MiscellaneousResource($item)
+            )
             : $this->responseSuccess(
                 'Miscellaneous issues retrieved successfully.',
                 MiscellaneousResource::collection($miscellaneous),

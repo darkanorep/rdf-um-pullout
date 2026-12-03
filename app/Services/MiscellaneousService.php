@@ -15,11 +15,16 @@ class MiscellaneousService
 {
     public function __construct(private readonly Miscellaneous $miscellaneous) {}
 
-    public function getMiscellaneous()
+    public function getMiscellaneous(?int $warehouseId = null)
     {
-        return $this->miscellaneous->query()
-            ->with(['miscellaneousIssue'])
-            ->where('warehouse_id', $this->warehouseId())
+        $query = $this->miscellaneous->query()
+            ->with(['miscellaneousIssue']);
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query
             ->orderBy('updated_at', 'desc')
             ->useFilters()
             ->dynamicPaginate();
@@ -30,16 +35,38 @@ class MiscellaneousService
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             try {
                 return DB::transaction(function () use ($data): Miscellaneous {
-                    $warehouseId = $this->warehouseId();
+                    $user = auth()->user();
+
+                    $warehouseId = isset($data['warehouse_id'])
+                        ? (int) $data['warehouse_id']
+                        : $this->warehouseId();
+
+                    // Only allow the user to issue stock from an assigned warehouse.
+                    $canUseWarehouse = $user?->warehouses()
+                        ->whereKey($warehouseId)
+                        ->exists();
+
+                    if (!$canUseWarehouse) {
+                        throw new \Illuminate\Auth\Access\AuthorizationException(
+                            'You are not allowed to issue stock from this warehouse.'
+                        );
+                    }
+
                     $miscellaneous = $this->miscellaneous->create(
                         array_merge(
-                            Arr::except($data, 'miscellaneous_issue'),
+                            Arr::except($data, [
+                                'miscellaneous_issue',
+                                'warehouse_id',
+                            ]),
                             ['warehouse_id' => $warehouseId]
                         )
                     );
 
                     $lines = array_map(
-                        static fn (array $line): array => Arr::except($line, ['id', 'user_id', 'warehouse_id']),
+                        static fn (array $line): array => Arr::except(
+                            $line,
+                            ['id', 'user_id', 'warehouse_id']
+                        ),
                         $data['miscellaneous_issue'],
                     );
 
@@ -48,8 +75,12 @@ class MiscellaneousService
 
                         $inventory = Inventory::query()
                             ->whereKey($line['inventory_id'])
-                            ->whereHas('stock', fn ($query) =>
-                            $query->where('warehouse_id', $warehouseId)
+                            ->whereHas(
+                                'stock',
+                                fn ($query) => $query->where(
+                                    'warehouse_id',
+                                    $warehouseId
+                                )
                             )
                             ->lockForUpdate()
                             ->firstOrFail();
@@ -67,9 +98,7 @@ class MiscellaneousService
                         }
                     }
 
-                    $miscellaneous->miscellaneousIssue()->createMany(
-                        $lines
-                    );
+                    $miscellaneous->miscellaneousIssue()->createMany($lines);
 
                     return $miscellaneous->load('miscellaneousIssue');
                 });
@@ -83,20 +112,41 @@ class MiscellaneousService
         throw new \LogicException('Unable to create miscellaneous issue.');
     }
 
-    public function findById(int $id): ?Miscellaneous
-    {
-        return $this->miscellaneous->query()
-            ->with(['miscellaneousIssue'])
-            ->where('warehouse_id', $this->warehouseId())
-            ->find($id);
+    public function findById(
+        int $id,
+        ?int $warehouseId = null
+    ): ?Miscellaneous {
+        $query = $this->miscellaneous->query()
+            ->with(['miscellaneousIssue']);
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query->find($id);
     }
 
     public function updateMiscellaneous(
         array $data,
         Miscellaneous $miscellaneous
     ): Miscellaneous {
-        return DB::transaction(function () use ($data, $miscellaneous): Miscellaneous {
-            $warehouseId = $this->warehouseId();
+        return DB::transaction(function () use (
+            $data,
+            $miscellaneous
+        ): Miscellaneous {
+            $warehouseId = isset($data['warehouse_id'])
+                ? (int) $data['warehouse_id']
+                : (int) $miscellaneous->warehouse_id;
+
+            $canUseWarehouse = auth()->user()?->warehouses()
+                ->whereKey($warehouseId)
+                ->exists();
+
+            if (!$canUseWarehouse) {
+                throw new \Illuminate\Auth\Access\AuthorizationException(
+                    'You are not allowed to update an issue for this warehouse.'
+                );
+            }
 
             $issue = $this->miscellaneous->query()
                 ->whereKey($miscellaneous->getKey())
@@ -106,13 +156,19 @@ class MiscellaneousService
 
             $issue->update(
                 array_merge(
-                    Arr::except($data, 'miscellaneous_issue'),
+                    Arr::except($data, [
+                        'miscellaneous_issue',
+                        'warehouse_id',
+                    ]),
                     ['warehouse_id' => $warehouseId]
                 )
             );
 
             if (array_key_exists('miscellaneous_issue', $data)) {
-                $this->syncInventories($issue, $data['miscellaneous_issue']);
+                $this->syncInventories(
+                    $issue,
+                    $data['miscellaneous_issue']
+                );
             }
 
             return $issue->load('miscellaneousIssue');

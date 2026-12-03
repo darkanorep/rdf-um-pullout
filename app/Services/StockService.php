@@ -10,6 +10,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class StockService
 {
@@ -126,8 +127,16 @@ class StockService
         }
     }
 
-    public function getStockOnHand()
+    public function getStockOnHand(?int $warehouseId = null)
     {
+        // Use the supplied warehouse ID, or fall back to the user's warehouse.
+        $warehouseId ??= $this->wareHouseID;
+
+        if ($warehouseId === null) {
+            throw ValidationException::withMessages([
+                'warehouse_id' => 'A warehouse is required.',
+            ]);
+        }
 
         $movedQuantity = <<<'SQL'
         COALESCE((
@@ -145,7 +154,7 @@ class StockService
         );
 
         $stocks = $this->stock->query()
-            ->where('warehouse_id', $this->wareHouseID)
+            ->where('warehouse_id', $warehouseId)
             ->whereHas('inventories', $hasRemainingStock)
             ->with([
                 'inventories' => static function ($query) use (
