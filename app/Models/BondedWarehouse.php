@@ -28,4 +28,9 @@ class BondedWarehouse extends Model
         return $this->hasOne(Transfer::class);
     }
 
+    public function decidedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'decided_by');
+    }
+
 }

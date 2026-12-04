@@ -26,6 +26,7 @@ class TransferService
         $query = BondedWarehouse::query()->with([
             'senderWarehouse',
             'recipientWarehouse',
+            'decidedBy:id,first_name,last_name',
             'items.inventory:id,stock_id,item_id,uom_id,account_title_id',
             'transfer.items.receivedInventory',
         ]);
@@ -200,6 +201,7 @@ class TransferService
             ->with([
                 'senderWarehouse',
                 'recipientWarehouse',
+                'decidedBy:id,first_name,last_name',
                 'items.inventory:id,item_id,uom_id,account_title_id,quantity_on_hand',
                 'items.inventory.item:id,code,name',
                 'items.inventory.uom:id,name,symbol',
