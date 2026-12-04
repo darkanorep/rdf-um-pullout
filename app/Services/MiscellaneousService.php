@@ -4,9 +4,7 @@ namespace App\Services;
 
 use App\Models\Inventory;
 use App\Models\Miscellaneous;
-use App\Models\MiscellaneousInventory;
 use App\Models\MiscellaneousIssue;
-use App\Models\MiscellaneousReceipt;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
@@ -15,43 +13,78 @@ use Illuminate\Validation\ValidationException;
 
 class MiscellaneousService
 {
-    /**
-     * Create a new class instance.
-     */
     public function __construct(private readonly Miscellaneous $miscellaneous) {}
 
-    public function getMiscellaneous()
+    public function getMiscellaneous(?int $warehouseId = null)
     {
-        return $this->miscellaneous->query()
-            ->with(['miscellaneousIssue'])
-            ->where('user_id', auth()->id())
-            ->orderBy('updated_at', 'desc')->useFilters()->dynamicPaginate();
+        $query = $this->miscellaneous->query()
+            ->with(['miscellaneousIssue']);
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query
+            ->orderBy('updated_at', 'desc')
+            ->useFilters()
+            ->dynamicPaginate();
     }
 
     public function storeMiscellaneous(array $data): Miscellaneous
     {
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             try {
-                return DB::transaction(function () use ($data) {
-                    $userId = auth()->id();
+                return DB::transaction(function () use ($data): Miscellaneous {
+                    $user = auth()->user();
+
+                    $warehouseId = isset($data['warehouse_id'])
+                        ? (int) $data['warehouse_id']
+                        : $this->warehouseId();
+
+                    // Only allow the user to issue stock from an assigned warehouse.
+                    $canUseWarehouse = $user?->warehouses()
+                        ->whereKey($warehouseId)
+                        ->exists();
+
+                    if (!$canUseWarehouse) {
+                        throw new \Illuminate\Auth\Access\AuthorizationException(
+                            'You are not allowed to issue stock from this warehouse.'
+                        );
+                    }
 
                     $miscellaneous = $this->miscellaneous->create(
                         array_merge(
-                            Arr::except($data, 'miscellaneous_issue'),
-                            ['user_id' => $userId]
+                            Arr::except($data, [
+                                'miscellaneous_issue',
+                                'warehouse_id',
+                            ]),
+                            ['warehouse_id' => $warehouseId]
                         )
                     );
 
-                    foreach ($data['miscellaneous_issue'] as $line) {
+                    $lines = array_map(
+                        static fn (array $line): array => Arr::except(
+                            $line,
+                            ['id', 'user_id', 'warehouse_id']
+                        ),
+                        $data['miscellaneous_issue'],
+                    );
+
+                    foreach ($lines as $line) {
                         $quantity = $line['quantity'];
 
                         $inventory = Inventory::query()
                             ->whereKey($line['inventory_id'])
-                            ->whereHas('stock', fn ($query) => $query->where('user_id', $userId))
+                            ->whereHas(
+                                'stock',
+                                fn ($query) => $query->where(
+                                    'warehouse_id',
+                                    $warehouseId
+                                )
+                            )
                             ->lockForUpdate()
                             ->firstOrFail();
 
-                        // The balance condition prevents the quantity from going below zero.
                         $updated = Inventory::query()
                             ->whereKey($inventory->getKey())
                             ->where('quantity_on_hand', '>=', $quantity)
@@ -65,9 +98,7 @@ class MiscellaneousService
                         }
                     }
 
-                    $miscellaneous->miscellaneousIssue()->createMany(
-                        $data['miscellaneous_issue']
-                    );
+                    $miscellaneous->miscellaneousIssue()->createMany($lines);
 
                     return $miscellaneous->load('miscellaneousIssue');
                 });
@@ -78,50 +109,75 @@ class MiscellaneousService
             }
         }
 
-        throw new \LogicException('Unable to create stock.');
+        throw new \LogicException('Unable to create miscellaneous issue.');
     }
 
-    public function findById(int $id): ?Miscellaneous
-    {
-        return $this->miscellaneous->with(['miscellaneousIssue'])->find($id);
+    public function findById(
+        int $id,
+        ?int $warehouseId = null
+    ): ?Miscellaneous {
+        $query = $this->miscellaneous->query()
+            ->with(['miscellaneousIssue']);
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query->find($id);
     }
 
     public function updateMiscellaneous(
         array $data,
         Miscellaneous $miscellaneous
     ): Miscellaneous {
-        return DB::transaction(function () use ($data, $miscellaneous) {
-            // Serialize concurrent edits of the same stock
-            $stock = $this->miscellaneous
+        return DB::transaction(function () use (
+            $data,
+            $miscellaneous
+        ): Miscellaneous {
+            $warehouseId = isset($data['warehouse_id'])
+                ? (int) $data['warehouse_id']
+                : (int) $miscellaneous->warehouse_id;
+
+            $canUseWarehouse = auth()->user()?->warehouses()
+                ->whereKey($warehouseId)
+                ->exists();
+
+            if (!$canUseWarehouse) {
+                throw new \Illuminate\Auth\Access\AuthorizationException(
+                    'You are not allowed to update an issue for this warehouse.'
+                );
+            }
+
+            $issue = $this->miscellaneous->query()
                 ->whereKey($miscellaneous->getKey())
+                ->where('warehouse_id', $warehouseId)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $stock->update(
+            $issue->update(
                 array_merge(
-                    Arr::except($data, 'miscellaneous_issue'),
-                    ['user_id' => auth()->id()]
+                    Arr::except($data, [
+                        'miscellaneous_issue',
+                        'warehouse_id',
+                    ]),
+                    ['warehouse_id' => $warehouseId]
                 )
             );
 
-            // Only touch lines if the client sent them
             if (array_key_exists('miscellaneous_issue', $data)) {
                 $this->syncInventories(
-                    $stock,
+                    $issue,
                     $data['miscellaneous_issue']
                 );
             }
 
-            return $stock->load('miscellaneousIssue');
+            return $issue->load('miscellaneousIssue');
         });
     }
 
-    private function syncInventories(
-        Miscellaneous $stock,
-        array $lines
-    ): void {
-        // Scoped to THIS stock
-        $existing = $stock->miscellaneousIssue()
+    private function syncInventories(Miscellaneous $issue, array $lines): void
+    {
+        $existing = $issue->miscellaneousIssue()
             ->get()
             ->keyBy('id');
 
@@ -131,36 +187,42 @@ class MiscellaneousService
             $id = $line['id'] ?? null;
 
             if ($id === null) {
-                $line['user_id'] = auth()->id();
-
-                $keepIds[] = $stock->miscellaneousIssue()
-                    ->create($line)->id;
+                // The parent relationship sets the foreign key; ownership is the parent warehouse.
+                $keepIds[] = $issue->miscellaneousIssue()
+                    ->create(Arr::except($line, ['user_id', 'warehouse_id']))
+                    ->id;
 
                 continue;
             }
 
-            $inventory = $existing->get($id)
+            $detail = $existing->get($id)
                 ?? throw (new ModelNotFoundException)
                     ->setModel(MiscellaneousIssue::class, [$id]);
 
-            $inventory->update(Arr::except($line, 'id'));
-
-            $keepIds[] = $inventory->id;
+            $detail->update(Arr::except($line, ['id', 'user_id', 'warehouse_id']));
+            $keepIds[] = $detail->id;
         }
 
-        // Soft-delete lines the client removed
-        $stock->miscellaneousIssue()
+        $issue->miscellaneousIssue()
             ->whereNotIn('id', $keepIds)
             ->delete();
     }
 
     public function deleteMiscellaneousReceipt(int $id): void
     {
-        $receipt = $this->miscellaneous->withTrashed()->find($id);
-        if ($receipt->trashed()) {
-            $receipt->restore();
+        $issue = $this->miscellaneous->withTrashed()
+            ->where('warehouse_id', $this->warehouseId())
+            ->findOrFail($id);
+
+        if ($issue->trashed()) {
+            $issue->restore();
         } else {
-            $receipt->delete();
+            $issue->delete();
         }
+    }
+
+    private function warehouseId(): int
+    {
+        return (int) auth()->user()->warehouses()->firstOrFail()->getKey();
     }
 }

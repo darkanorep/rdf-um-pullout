@@ -11,15 +11,24 @@ use Illuminate\Validation\ValidationException;
 
 class MoveOrderService
 {
+    private $wareHouseID;
+
     public function __construct(
         private readonly MoveOrder $moveOrder
-    ) {}
+    ) {
+        $this->wareHouseID = auth()->user()?->warehouses()->first()?->id;
+    }
 
-    public function getMoveOrders()
+    public function getMoveOrders(?int $warehouseId = null)
     {
-        return $this->moveOrder->query()
-            ->with('moveInventory')
-            ->where('user_id', auth()->id())
+        $query = $this->moveOrder->query()
+            ->with('moveInventory');
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query
             ->orderByDesc('updated_at')
             ->useFilters()
             ->dynamicPaginate();
@@ -27,41 +36,68 @@ class MoveOrderService
 
     public function storeMoveOrder(array $data): MoveOrder
     {
-        return DB::transaction(function () use ($data) {
+        return DB::transaction(function () use ($data): MoveOrder {
+            $warehouseId = isset($data['warehouse_id'])
+                ? (int) $data['warehouse_id']
+                : $this->defaultWarehouseId();
+
             $moveOrder = $this->moveOrder->create(
                 array_merge(
-                    Arr::except($data, ['move_inventory']),
-                    ['user_id' => auth()->id()]
+                    Arr::except($data, [
+                        'move_inventory',
+                        'warehouse_id',
+                    ]),
+                    ['warehouse_id' => $warehouseId]
                 )
             );
 
-            $this->allocateInventory($moveOrder, $data['move_inventory']);
+            $this->allocateInventory(
+                $moveOrder,
+                $data['move_inventory']
+            );
 
             return $moveOrder->load('moveInventory');
         }, 3);
     }
 
-    public function findById(int $id): ?MoveOrder
-    {
-        return $this->moveOrder
-            ->with('moveInventory')
-            ->find($id);
+    public function findById(
+        int $id,
+        ?int $warehouseId = null
+    ): ?MoveOrder {
+        $query = $this->moveOrder->query()
+            ->with('moveInventory');
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query->find($id);
     }
 
     public function updateMoveOrder(
         array $data,
         MoveOrder $moveOrder
     ): MoveOrder {
-        return DB::transaction(function () use ($data, $moveOrder) {
+        return DB::transaction(function () use (
+            $data,
+            $moveOrder
+        ): MoveOrder {
             $lockedMoveOrder = $this->moveOrder
                 ->whereKey($moveOrder->getKey())
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            $warehouseId = isset($data['warehouse_id'])
+                ? (int) $data['warehouse_id']
+                : (int) $lockedMoveOrder->warehouse_id;
+
             $lockedMoveOrder->update(
                 array_merge(
-                    Arr::except($data, ['move_inventory']),
-                    ['user_id' => auth()->id()]
+                    Arr::except($data, [
+                        'move_inventory',
+                        'warehouse_id',
+                    ]),
+                    ['warehouse_id' => $warehouseId]
                 )
             );
 
@@ -78,12 +114,20 @@ class MoveOrderService
         }, 3);
     }
 
-    public function deleteMoveOrder(int $id): void
-    {
-        DB::transaction(function () use ($id) {
-            $moveOrder = $this->moveOrder
+    public function deleteMoveOrder(
+        int $id,
+        ?int $warehouseId = null
+    ): void {
+        DB::transaction(function () use ($id, $warehouseId): void {
+            $query = $this->moveOrder
                 ->withTrashed()
-                ->whereKey($id)
+                ->whereKey($id);
+
+            if ($warehouseId !== null) {
+                $query->where('warehouse_id', $warehouseId);
+            }
+
+            $moveOrder = $query
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -104,8 +148,11 @@ class MoveOrderService
     }
 
     /**
-     * Allocate requested item quantities across batches,
+     * Allocate requested quantities across batches,
      * newest received batch first.
+     *
+     * Zero available stock is allowed. Positive but insufficient stock
+     * raises a validation error.
      *
      * @param array<int, array{item_id: int, quantity: int|float|string}> $lines
      */
@@ -114,10 +161,11 @@ class MoveOrderService
         array $lines
     ): void {
         foreach ($lines as $index => $line) {
-            $quantityLeft = round((float) $line['quantity'], 3);
+            $quantityRequested = round((float) $line['quantity'], 3);
 
             $inventories = Inventory::query()
                 ->join('stocks', 'stocks.id', '=', 'inventories.stock_id')
+                ->where('stocks.warehouse_id', $moveOrder->warehouse_id)
                 ->where('inventories.item_id', $line['item_id'])
                 ->whereNull('stocks.deleted_at')
                 ->orderByDesc('stocks.received_date')
@@ -125,6 +173,9 @@ class MoveOrderService
                 ->select('inventories.*')
                 ->lockForUpdate()
                 ->get();
+
+            $availableByInventory = [];
+            $totalAvailable = 0.0;
 
             foreach ($inventories as $inventory) {
                 $alreadyMoved = (float) MoveInventory::query()
@@ -141,26 +192,60 @@ class MoveOrderService
                     continue;
                 }
 
-                $allocated = round(min($available, $quantityLeft), 3);
+                $availableByInventory[] = [$inventory, $available];
+                $totalAvailable = round(
+                    $totalAvailable + $available,
+                    3
+                );
+            }
+
+            if (
+                $totalAvailable > 0
+                && $totalAvailable < $quantityRequested
+            ) {
+                throw ValidationException::withMessages([
+                    "move_inventory.{$index}.quantity" =>
+                        'The requested quantity exceeds the available stock for this item.',
+                ]);
+            }
+
+            if ($totalAvailable <= 0) {
+                continue;
+            }
+
+            $quantityLeft = $quantityRequested;
+
+            foreach ($availableByInventory as [$inventory, $available]) {
+                $allocated = round(
+                    min($available, $quantityLeft),
+                    3
+                );
 
                 $moveOrder->moveInventory()->create([
                     'inventory_id' => $inventory->id,
                     'quantity' => $allocated,
                 ]);
 
-                $quantityLeft = round($quantityLeft - $allocated, 3);
+                $quantityLeft = round(
+                    $quantityLeft - $allocated,
+                    3
+                );
 
                 if ($quantityLeft <= 0) {
                     break;
                 }
             }
-
-            if ($quantityLeft > 0) {
-                throw ValidationException::withMessages([
-                    "move_inventory.{$index}.quantity" =>
-                        'The requested quantity exceeds the available stock for this item.',
-                ]);
-            }
         }
+    }
+
+    private function defaultWarehouseId(): int
+    {
+        if ($this->wareHouseID === null) {
+            throw ValidationException::withMessages([
+                'warehouse_id' => 'A warehouse is required.',
+            ]);
+        }
+
+        return (int) $this->wareHouseID;
     }
 }

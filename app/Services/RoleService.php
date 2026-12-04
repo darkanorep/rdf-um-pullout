@@ -14,7 +14,7 @@ class RoleService
         return $this->role->query()->orderBy('updated_at', 'desc')->useFilters()->dynamicPaginate();
     }
 
-    public function storeRole(array $data): Role
+    public function storeRole(array $data): Raole
     {
         return $this->role->create($data);
     }

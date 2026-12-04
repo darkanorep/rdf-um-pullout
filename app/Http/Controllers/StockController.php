@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exports\StockHistoryExport;
+use App\Exports\StockWarehouseHistoryExport;
 use App\Http\Requests\StockRequest;
 use App\Http\Resources\StockResource;
 use App\Models\Stock;
@@ -19,16 +20,28 @@ class StockController extends Controller
         private readonly StockHistorySummaryService $stockHistorySummaryService
     ) {}
 
-    public function index() {
-        $stocks = $this->stockService->getStock();
+    public function index(Request $request)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $stocks = $this->stockService->getStock($warehouseId);
 
         if ($stocks->isEmpty()) {
             return $this->responseNotFound(message: 'No stocks found.');
         }
 
         return $stocks instanceof LengthAwarePaginator
-            ? $stocks->through(fn($item) => new StockResource($item))
-            : $this->responseSuccess('Stocks retrieved successfully.', StockResource::collection($stocks));
+            ? $stocks->through(fn ($item) => new StockResource($item))
+            : $this->responseSuccess(
+                'Stocks retrieved successfully.',
+                StockResource::collection($stocks)
+            );
     }
 
     public function store(StockRequest $request) {
@@ -41,11 +54,19 @@ class StockController extends Controller
         );
     }
 
-    public function show(int $id)
+    public function show(Request $request, int $id)
     {
-        $stock = $this->stockService->findById($id);
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
 
-        if (! $stock) {
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $stock = $this->stockService->findById($id, $warehouseId);
+
+        if (!$stock) {
             return $this->responseNotFound(message: 'Stock not found.');
         }
 
@@ -67,21 +88,39 @@ class StockController extends Controller
         );
     }
 
-    public function destroy(int $id)
+    public function destroy(Request $request, int $id)
     {
-        $this->stockService->destroyStock($id);
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $this->stockService->destroyStock($id, $warehouseId);
 
         return $this->responseAccepted(
             message: 'Stock status updated successfully.'
         );
     }
 
-    public function getStockOnHand()
+    public function getStockOnHand(Request $request)
     {
-        $stockOnHand = $this->stockService->getStockOnHand();
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $stockOnHand = $this->stockService->getStockOnHand($warehouseId);
 
         if ($stockOnHand->isEmpty()) {
-            return $this->responseNotFound(message: 'No stock on hand found.');
+            return $this->responseNotFound(
+                message: 'No stock on hand found.'
+            );
         }
 
         return $this->responseSuccess(
@@ -90,10 +129,74 @@ class StockController extends Controller
         );
     }
 
+    public function getWarehouseStockOnHand(Request $request)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $stockOnHand = $this->stockService->getStockOnHandByWarehouse(
+            (int) $validated['warehouse_id']
+        );
+
+        if ($stockOnHand['items']->isEmpty()) {
+            return $this->responseNotFound(
+                message: 'No stock on hand found for the specified warehouse.'
+            );
+        }
+
+        return $this->responseSuccess(
+            message: 'Stock on hand for the specified warehouse retrieved successfully.',
+            data: $stockOnHand
+        );
+    }
+
+    public function stockOnHandWarehouseSummary(Request $request)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $summary = $this->stockHistorySummaryService
+            ->getStockOnHandSummaryForAllWarehouses(
+                (int) $validated['warehouse_id'],
+                data_get($validated, 'per_page'),
+                $request->boolean('include_history'),
+            );
+
+        if ($summary->isEmpty()) {
+            return $this->responseNotFound(
+                message: 'No warehouse stock summary found.'
+            );
+        }
+
+        return response()->json(array_merge(
+            [
+                'status' => 200,
+                'message' => 'Warehouse stock summary retrieved successfully.',
+            ],
+            $summary->toArray(),
+        ));
+    }
+
     public function stockOnHandSummary(Request $request)
     {
-        return $this->stockHistorySummaryService
+        $summary = $this->stockHistorySummaryService
             ->getStockOnHandSummary($request->boolean('include_history'));
+
+        if ($summary->isEmpty()) {
+            return $this->responseNotFound(
+                message: 'No stock on hand summary found.'
+            );
+        }
+
+        return response()->json(array_merge(
+            [
+                'status' => 200,
+                'message' => 'Stock on hand summary retrieved successfully.',
+            ],
+            $summary->toArray(),
+        ));
     }
 
     public function exportStockHistory(Request $request)
@@ -101,6 +204,18 @@ class StockController extends Controller
         return Excel::download(
             new StockHistoryExport((int) $request->user()->id),
             'stock-history.xlsx'
+        );
+    }
+
+    public function exportStockWarehouseSummary(Request $request)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        return Excel::download(
+            new StockWarehouseHistoryExport((int) $validated['warehouse_id']),
+            'warehouse-stock-summary.xlsx'
         );
     }
 

@@ -10,14 +10,26 @@ use Illuminate\Http\Request;
 
 class MoveOrderController extends Controller
 {
-    public function __construct(private readonly MoveOrderService $moveOrderService) {}
+    public function __construct(
+        private readonly MoveOrderService $moveOrderService
+    ) {}
 
-    public function index()
+    public function index(Request $request)
     {
-        $moveOrders = $this->moveOrderService->getMoveOrders();
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $moveOrders = $this->moveOrderService->getMoveOrders($warehouseId);
 
         if ($moveOrders->isEmpty()) {
-            return $this->responseNotFound(message: 'No move orders found.');
+            return $this->responseNotFound(
+                message: 'No move orders found.'
+            );
         }
 
         return $this->responseSuccess(
@@ -26,10 +38,10 @@ class MoveOrderController extends Controller
         );
     }
 
-    public function store(MoveOrderRequest $request) {
-        $data = $request->validated();
-
-        $moveOrder = $this->moveOrderService->storeMoveOrder($data);
+    public function store(MoveOrderRequest $request)
+    {
+        $moveOrder = $this->moveOrderService
+            ->storeMoveOrder($request->validated());
 
         return $this->responseCreated(
             message: 'Move Order created successfully.',
@@ -37,11 +49,22 @@ class MoveOrderController extends Controller
         );
     }
 
-    public function show(int $id) {
-        $moveOrder = $this->moveOrderService->findById($id);
+    public function show(Request $request, int $id)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
 
-        if (! $moveOrder) {
-            return $this->responseNotFound(message: 'Move order not found.');
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $moveOrder = $this->moveOrderService->findById($id, $warehouseId);
+
+        if (!$moveOrder) {
+            return $this->responseNotFound(
+                message: 'Move order not found.'
+            );
         }
 
         return $this->responseSuccess(
@@ -50,19 +73,32 @@ class MoveOrderController extends Controller
         );
     }
 
-    public function update(MoveOrderRequest $request, MoveOrder $moveOrder) {
-        $data = $request->validated();
-        $moveOrder = $this->moveOrderService->updateMoveOrder($data, $moveOrder);
+    public function update(
+        MoveOrderRequest $request,
+        MoveOrder $moveOrder
+    ) {
+        $updatedMoveOrder = $this->moveOrderService->updateMoveOrder(
+            $request->validated(),
+            $moveOrder
+        );
 
         return $this->responseAccepted(
             message: 'Move order updated successfully.',
-            data: new MoveOrderResource($moveOrder)
+            data: new MoveOrderResource($updatedMoveOrder)
         );
     }
 
-    public function destroy(int $id)
+    public function destroy(Request $request, int $id)
     {
-        $this->moveOrderService->deleteMoveOrder($id);
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $this->moveOrderService->deleteMoveOrder($id, $warehouseId);
 
         return $this->responseAccepted(
             message: 'Move order status updated successfully.'

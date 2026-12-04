@@ -11,4 +11,8 @@ class ItemFilters extends BaseFilters
     protected array $allowedFilters = ['code', 'name', 'slug'];
 
     protected array $columnSearch = ['code', 'name', 'slug'];
+
+    protected array $relationSearch = [
+        'warehouse' => ['code', 'name'],
+    ];
 }

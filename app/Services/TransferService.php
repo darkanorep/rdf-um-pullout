@@ -9,6 +9,7 @@ use App\Models\Stock;
 use App\Models\Transfer;
 use App\Models\TransferItem;
 use App\Models\User;
+use App\Models\Warehouse;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -17,26 +18,27 @@ use Illuminate\Validation\ValidationException;
 
 class TransferService
 {
-    public function listForUser(
-        User $user,
+    public function listForWarehouse(
+        Warehouse $warehouse,
         ?string $status = null,
         string $direction = 'all',
     ): LengthAwarePaginator {
         $query = BondedWarehouse::query()->with([
-            'sender:id,first_name,last_name',
-            'recipient:id,first_name,last_name',
+            'senderWarehouse',
+            'recipientWarehouse',
+            'decidedBy:id,first_name,last_name',
             'items.inventory:id,stock_id,item_id,uom_id,account_title_id',
             'transfer.items.receivedInventory',
         ]);
 
         if ($direction === 'incoming') {
-            $query->where('transferred_to', $user->getKey());
+            $query->where('transferred_to', $warehouse->getKey());
         } elseif ($direction === 'outgoing') {
-            $query->where('transferred_by', $user->getKey());
+            $query->where('transferred_by', $warehouse->getKey());
         } else {
-            $query->where(function (Builder $builder) use ($user): void {
-                $builder->where('transferred_by', $user->getKey())
-                    ->orWhere('transferred_to', $user->getKey());
+            $query->where(function (Builder $builder) use ($warehouse): void {
+                $builder->where('transferred_by', $warehouse->getKey())
+                    ->orWhere('transferred_to', $warehouse->getKey());
             });
         }
 
@@ -48,19 +50,18 @@ class TransferService
     }
 
     public function requestTransfer(
-        User $sender,
-        int $recipientId,
+        Warehouse $senderWarehouse,
+        int $recipientWarehouseId,
         array $items,
         ?string $remarks = null,
     ): BondedWarehouse {
-        if ((int) $sender->getKey() === $recipientId) {
+        if ((int) $senderWarehouse->getKey() === $recipientWarehouseId) {
             throw ValidationException::withMessages([
-                'transferred_to' => 'You cannot transfer inventory to yourself.',
+                'transferred_to' => 'You cannot transfer inventory to the same warehouse.',
             ]);
         }
 
-        $recipient = User::query()->findOrFail($recipientId);
-
+        $recipientWarehouse = Warehouse::query()->findOrFail($recipientWarehouseId);
         $inventoryIds = array_map(
             static fn (array $line): int => (int) $line['inventory_id'],
             $items,
@@ -72,11 +73,16 @@ class TransferService
             ]);
         }
 
-        return DB::transaction(function () use ($sender, $recipient, $items, $remarks): BondedWarehouse {
+        return DB::transaction(function () use (
+            $senderWarehouse,
+            $recipientWarehouse,
+            $items,
+            $remarks,
+        ): BondedWarehouse {
             $transferRequest = BondedWarehouse::query()->create([
                 'transfer_date' => now()->toDateString(),
-                'transferred_by' => $sender->getKey(),
-                'transferred_to' => $recipient->getKey(),
+                'transferred_by' => $senderWarehouse->getKey(),
+                'transferred_to' => $recipientWarehouse->getKey(),
                 'remarks' => $remarks,
                 'status' => 'pending',
             ]);
@@ -94,7 +100,7 @@ class TransferService
                     ->lockForUpdate()
                     ->firstOrFail();
 
-                if ((int) $stock->user_id !== (int) $sender->getKey()) {
+                if ((int) $stock->warehouse_id !== (int) $senderWarehouse->getKey()) {
                     throw new AuthorizationException(
                         'You do not own inventory '.$selectedInventory->getKey().'.'
                     );
@@ -113,7 +119,7 @@ class TransferService
                 $inventoryRows = Inventory::query()
                     ->where('item_id', $itemId)
                     ->whereHas('stock', fn ($query) =>
-                    $query->where('user_id', $sender->getKey())
+                    $query->where('warehouse_id', $senderWarehouse->getKey())
                     )
                     ->withSum(
                         [
@@ -189,12 +195,13 @@ class TransferService
         });
     }
 
-    public function showById(int $id, User $user): BondedWarehouse
+    public function showById(int $id, Warehouse $warehouse): BondedWarehouse
     {
         $request = BondedWarehouse::query()
             ->with([
-                'sender:id,first_name,last_name',
-                'recipient:id,first_name,last_name',
+                'senderWarehouse',
+                'recipientWarehouse',
+                'decidedBy:id,first_name,last_name',
                 'items.inventory:id,item_id,uom_id,account_title_id,quantity_on_hand',
                 'items.inventory.item:id,code,name',
                 'items.inventory.uom:id,name,symbol',
@@ -204,9 +211,9 @@ class TransferService
                 'transfer.items.receivedInventory',
             ])
             ->whereKey($id)
-            ->where(function ($query) use ($user) {
-                $query->where('transferred_by', $user->getKey())
-                    ->orWhere('transferred_to', $user->getKey());
+            ->where(function ($query) use ($warehouse): void {
+                $query->where('transferred_by', $warehouse->getKey())
+                    ->orWhere('transferred_to', $warehouse->getKey());
             })
             ->firstOrFail();
 
@@ -222,14 +229,12 @@ class TransferService
             })
             ->map(function ($rows): BondedItem {
                 $first = $rows->first();
-
                 $totalMilli = $rows->sum(
                     fn (BondedItem $row): int => $this->toMilli(
                         (string) $row->getRawOriginal('quantity')
                     )
                 );
 
-                // Response-only aggregate; does not modify the stored row.
                 $first->setAttribute('quantity', $this->fromMilli($totalMilli));
                 $first->setAttribute(
                     'source_inventory_ids',
@@ -247,15 +252,16 @@ class TransferService
 
     public function accept(
         BondedWarehouse $routeRequest,
-        User $recipient
+        Warehouse $recipientWarehouse,
+        User $actor,
     ): Transfer {
-        return DB::transaction(function () use ($routeRequest, $recipient): Transfer {
+        return DB::transaction(function () use ($routeRequest, $recipientWarehouse, $actor): Transfer {
             $transferRequest = BondedWarehouse::query()
                 ->whereKey($routeRequest->getKey())
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $this->assertPendingRecipient($transferRequest, $recipient);
+            $this->assertPendingRecipient($transferRequest, $recipientWarehouse);
 
             $bondedItems = BondedItem::query()
                 ->where('bonded_warehouse_id', $transferRequest->getKey())
@@ -268,22 +274,16 @@ class TransferService
                 ]);
             }
 
-            $sender = User::query()->findOrFail($transferRequest->transferred_by);
-
-            $senderName = trim("{$sender->first_name} {$sender->last_name}");
-            $recipientName = trim("{$recipient->first_name} {$recipient->last_name}");
-
             $receivedStock = Stock::query()->create([
-                'user_id' => $recipient->getKey(),
+                'warehouse_id' => $recipientWarehouse->getKey(),
                 'received_date' => now()->toDateString(),
                 'supplier_name' => 'Internal transfer',
-                'remarks' => "Transferred from {$senderName}"
-                    ." to {$recipientName}"
+                'remarks' => 'Transferred from warehouse '.$transferRequest->transferred_by,
             ]);
 
             $transfer = Transfer::query()->create([
                 'bonded_warehouse_id' => $transferRequest->getKey(),
-                'accepted_by' => $recipient->getKey(),
+                'accepted_by' => $actor->getKey(),
                 'accepted_at' => now(),
             ]);
 
@@ -315,7 +315,7 @@ class TransferService
                 'status' => 'accepted',
                 'release_date' => now()->toDateString(),
                 'decided_at' => now(),
-                'decided_by' => $recipient->getKey(),
+                'decided_by' => $actor->getKey(),
             ])->save();
 
             return $transfer->load('items');
@@ -324,16 +324,22 @@ class TransferService
 
     public function reject(
         BondedWarehouse $routeRequest,
-        User $recipient,
+        Warehouse $recipientWarehouse,
+        User $actor,
         ?string $reason = null,
     ): BondedWarehouse {
-        return DB::transaction(function () use ($routeRequest, $recipient, $reason): BondedWarehouse {
+        return DB::transaction(function () use (
+            $routeRequest,
+            $recipientWarehouse,
+            $actor,
+            $reason,
+        ): BondedWarehouse {
             $transferRequest = BondedWarehouse::query()
                 ->whereKey($routeRequest->getKey())
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $this->assertPendingRecipient($transferRequest, $recipient);
+            $this->assertPendingRecipient($transferRequest, $recipientWarehouse);
 
             $bondedItems = BondedItem::query()
                 ->where('bonded_warehouse_id', $transferRequest->getKey())
@@ -368,7 +374,7 @@ class TransferService
             $transferRequest->forceFill([
                 'status' => 'rejected',
                 'decided_at' => now(),
-                'decided_by' => $recipient->getKey(),
+                'decided_by' => $actor->getKey(),
                 'rejection_reason' => $reason,
             ])->save();
 
@@ -376,10 +382,12 @@ class TransferService
         });
     }
 
-    private function assertPendingRecipient(BondedWarehouse $request, User $recipient): void
-    {
-        if ((int) $request->transferred_to !== (int) $recipient->getKey()) {
-            throw new AuthorizationException('Only the intended recipient can decide this transfer.');
+    private function assertPendingRecipient(
+        BondedWarehouse $request,
+        Warehouse $recipientWarehouse,
+    ): void {
+        if ((int) $request->transferred_to !== (int) $recipientWarehouse->getKey()) {
+            throw new AuthorizationException('Only the intended warehouse can decide this transfer.');
         }
 
         if ($request->status !== 'pending') {

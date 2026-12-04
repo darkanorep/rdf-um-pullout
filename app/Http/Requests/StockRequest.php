@@ -26,6 +26,7 @@ class StockRequest extends FormRequest
             'received_date' => 'date|required',
             'supplier_name' => 'string|required',
             'remarks' => 'string|nullable',
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
             'inventory' => 'array|required',
             'inventory.*.item_id' => 'integer|required|exists:items,id',
             'inventory.*.uom_id' => 'integer|required|exists:unit_of_measurements,id',
