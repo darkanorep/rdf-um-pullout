@@ -20,16 +20,28 @@ class StockController extends Controller
         private readonly StockHistorySummaryService $stockHistorySummaryService
     ) {}
 
-    public function index() {
-        $stocks = $this->stockService->getStock();
+    public function index(Request $request)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $stocks = $this->stockService->getStock($warehouseId);
 
         if ($stocks->isEmpty()) {
             return $this->responseNotFound(message: 'No stocks found.');
         }
 
         return $stocks instanceof LengthAwarePaginator
-            ? $stocks->through(fn($item) => new StockResource($item))
-            : $this->responseSuccess('Stocks retrieved successfully.', StockResource::collection($stocks));
+            ? $stocks->through(fn ($item) => new StockResource($item))
+            : $this->responseSuccess(
+                'Stocks retrieved successfully.',
+                StockResource::collection($stocks)
+            );
     }
 
     public function store(StockRequest $request) {
@@ -42,11 +54,19 @@ class StockController extends Controller
         );
     }
 
-    public function show(int $id)
+    public function show(Request $request, int $id)
     {
-        $stock = $this->stockService->findById($id);
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
 
-        if (! $stock) {
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $stock = $this->stockService->findById($id, $warehouseId);
+
+        if (!$stock) {
             return $this->responseNotFound(message: 'Stock not found.');
         }
 
@@ -68,9 +88,17 @@ class StockController extends Controller
         );
     }
 
-    public function destroy(int $id)
+    public function destroy(Request $request, int $id)
     {
-        $this->stockService->destroyStock($id);
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $this->stockService->destroyStock($id, $warehouseId);
 
         return $this->responseAccepted(
             message: 'Stock status updated successfully.'
@@ -126,14 +154,12 @@ class StockController extends Controller
     public function stockOnHandWarehouseSummary(Request $request)
     {
         $validated = $request->validate([
-            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
-            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
-            'include_history' => ['sometimes', 'boolean'],
+            'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
         ]);
 
         $summary = $this->stockHistorySummaryService
             ->getStockOnHandSummaryForAllWarehouses(
-                data_get($validated, 'warehouse_id'),
+                (int) $validated['warehouse_id'],
                 data_get($validated, 'per_page'),
                 $request->boolean('include_history'),
             );

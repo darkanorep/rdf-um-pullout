@@ -72,13 +72,21 @@ class StockHistorySummaryService
      * transaction history for the items on the current warehouse page.
      */
     public function getStockOnHandSummaryForAllWarehouses(
-        ?int $warehouseId = null,
+        int $warehouseId,
         ?int $perPage = null,
         bool $includeHistory = false,
     ): LengthAwarePaginator {
-        abort_unless(auth()->user(), 401, 'Authentication is required.');
+        abort_unless(
+            auth()->user(),
+            401,
+            'Authentication is required.'
+        );
 
-        $perPage = min(100, max(1, $perPage ?? (int) request()->input('per_page', 15)));
+        $perPage = min(
+            100,
+            max(1, $perPage ?? (int) request()->input('per_page', 15))
+        );
+
         $summary = $this->stockHistorySummaryQuery($warehouseId);
 
         $warehousePage = DB::query()
@@ -88,13 +96,34 @@ class StockHistorySummaryService
                 'user_item_summary.warehouse_code',
                 'user_item_summary.warehouse_name',
             ])
-            ->selectRaw('COALESCE(SUM(user_item_summary.received), 0) AS received')
-            ->selectRaw('COALESCE(SUM(user_item_summary.misc_receipt), 0) AS misc_receipt')
-            ->selectRaw('COALESCE(SUM(user_item_summary.misc_issue), 0) AS misc_issue')
-            ->selectRaw('COALESCE(SUM(user_item_summary.move_order), 0) AS move_order')
-            ->selectRaw('COALESCE(SUM(user_item_summary.transfer_in), 0) AS transfer_in')
-            ->selectRaw('COALESCE(SUM(user_item_summary.transfer_out), 0) AS transfer_out')
-            ->selectRaw('COALESCE(SUM(user_item_summary.stock_on_hand), 0) AS stock_on_hand')
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.received), 0) AS received'
+            )
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.misc_receipt), 0) AS misc_receipt'
+            )
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.misc_issue), 0) AS misc_issue'
+            )
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.move_order), 0) AS move_order'
+            )
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.transfer_in), 0) AS transfer_in'
+            )
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.transfer_out), 0) AS transfer_out'
+            )
+            ->selectRaw(
+                'COALESCE(SUM(user_item_summary.stock_on_hand), 0) AS stock_on_hand'
+            )
+            ->when(
+                $warehouseId !== null,
+                fn ($query) => $query->where(
+                    'user_item_summary.warehouse_id',
+                    $warehouseId
+                )
+            )
             ->groupBy(
                 'user_item_summary.warehouse_id',
                 'user_item_summary.warehouse_code',
@@ -116,15 +145,20 @@ class StockHistorySummaryService
                 ->get()
                 ->groupBy('warehouse_id');
 
-        $itemIds = $itemsByWarehouse->flatten(1)
+        $itemIds = $itemsByWarehouse
+            ->flatten(1)
             ->pluck('item_id')
             ->unique()
             ->values()
             ->all();
+
         $eventsByWarehouseItem = $includeHistory && $itemIds !== []
             ? $this->historyEventsQuery($itemIds, $warehouseId)
                 ->get()
-                ->groupBy(fn ($event) => $event->warehouse_id.':'.$event->item_id)
+                ->groupBy(
+                    fn ($event) =>
+                        $event->warehouse_id.':'.$event->item_id
+                )
             : collect();
 
         $quantityFields = [
@@ -137,64 +171,111 @@ class StockHistorySummaryService
             'stock_on_hand',
         ];
 
-        $warehousePage->setCollection($warehousePage->getCollection()->map(
-            function (object $row) use ($itemsByWarehouse, $quantityFields, $eventsByWarehouseItem, $includeHistory) {
-                $items = $itemsByWarehouse->get($row->warehouse_id, collect())
-                    ->map(function (object $itemRow) use ($quantityFields, $eventsByWarehouseItem, $includeHistory, $row) {
-                        $item = [
-                            'item_id' => $itemRow->item_id,
-                            'item_code' => $itemRow->item_code,
-                            'item_name' => $itemRow->item_name,
-                            'item_category' => $itemRow->item_category,
-                            'uom_id' => $itemRow->uom_id,
-                            'uom' => $itemRow->uom,
-                            'uom_symbol' => $itemRow->uom_symbol,
-                        ];
+        $warehousePage->setCollection(
+            $warehousePage->getCollection()->map(
+                function (object $row) use (
+                    $itemsByWarehouse,
+                    $quantityFields,
+                    $eventsByWarehouseItem,
+                    $includeHistory
+                ) {
+                    $items = $itemsByWarehouse
+                        ->get($row->warehouse_id, collect())
+                        ->map(function (object $itemRow) use (
+                            $quantityFields,
+                            $eventsByWarehouseItem,
+                            $includeHistory,
+                            $row
+                        ) {
+                            $item = [
+                                'warehouse_id' => $row->warehouse_id,
+                                'item_id' => $itemRow->item_id,
+                                'item_code' => $itemRow->item_code,
+                                'item_name' => $itemRow->item_name,
+                                'item_category' => $itemRow->item_category,
+                                'uom_id' => $itemRow->uom_id,
+                                'uom' => $itemRow->uom,
+                                'uom_symbol' => $itemRow->uom_symbol,
+                            ];
 
-                        foreach ($quantityFields as $field) {
-                            $item[$field] = $this->fromMilliQuantity(
-                                (int) round((float) $itemRow->{$field} * 1000)
+                            foreach ($quantityFields as $field) {
+                                $item[$field] = $this->fromMilliQuantity(
+                                    (int) round((float) $itemRow->{$field} * 1000)
+                                );
+                            }
+
+                            if ($includeHistory) {
+                                $events = $eventsByWarehouseItem->get(
+                                    $row->warehouse_id.':'.$itemRow->item_id,
+                                    collect(),
+                                );
+
+                                $balance = 0;
+
+                                $item['history'] = $events->map(
+                                    function (object $event) use (&$balance) {
+                                        $event->reference =
+                                            ucfirst(
+                                                str_replace(
+                                                    '_',
+                                                    ' ',
+                                                    $event->movement_type
+                                                )
+                                            ).' #'.$event->reference_id;
+
+                                        $balance +=
+                                            $this->toMilliQuantity(
+                                                (string) $event->quantity_in
+                                            )
+                                            - $this->toMilliQuantity(
+                                                (string) $event->quantity_out
+                                            );
+
+                                        $event->balance_after =
+                                            $this->fromMilliQuantity($balance);
+
+                                        return $event;
+                                    }
+                                )->values();
+                            }
+
+                            return $item;
+                        })
+                        ->values();
+
+                    $warehouse = [
+                        'warehouse_id' => $row->warehouse_id,
+                        'warehouse_code' => $row->warehouse_code,
+                        'warehouse_name' => $row->warehouse_name,
+                    ];
+
+                    foreach ($quantityFields as $field) {
+                        if ($field === 'stock_on_hand') {
+                            // Derive the warehouse total from the returned item rows.
+                            $totalMilli = $items->sum(
+                                fn (array $item) =>
+                                $this->toMilliQuantity(
+                                    (string) $item['stock_on_hand']
+                                )
                             );
+
+                            $warehouse[$field] =
+                                $this->fromMilliQuantity($totalMilli);
+
+                            continue;
                         }
 
-                        if ($includeHistory) {
-                            $events = $eventsByWarehouseItem->get(
-                                $row->warehouse_id.':'.$itemRow->item_id,
-                                collect(),
-                            );
-                            $balance = 0;
-                            $item['history'] = $events->map(function (object $event) use (&$balance) {
-                                $event->reference = ucfirst(str_replace('_', ' ', $event->movement_type))
-                                    .' #'.$event->reference_id;
-                                $balance += $this->toMilliQuantity((string) $event->quantity_in)
-                                    - $this->toMilliQuantity((string) $event->quantity_out);
-                                $event->balance_after = $this->fromMilliQuantity($balance);
+                        $warehouse[$field] = $this->fromMilliQuantity(
+                            (int) round((float) $row->{$field} * 1000)
+                        );
+                    }
 
-                                return $event;
-                            })->values();
-                        }
+                    $warehouse['items'] = $items;
 
-                        return $item;
-                    })
-                    ->values();
-
-                $warehouse = [
-                    'warehouse_id' => $row->warehouse_id,
-                    'warehouse_code' => $row->warehouse_code,
-                    'warehouse_name' => $row->warehouse_name,
-                ];
-
-                foreach ($quantityFields as $field) {
-                    $warehouse[$field] = $this->fromMilliQuantity(
-                        (int) round((float) $row->{$field} * 1000)
-                    );
+                    return $warehouse;
                 }
-
-                $warehouse['items'] = $items;
-
-                return $warehouse;
-            }
-        ));
+            )
+        );
 
         return $warehousePage;
     }

@@ -19,11 +19,16 @@ class StockService
         $this->wareHouseID = auth()->user()?->warehouses()->first()?->id;
     }
 
-    public function getStock()
+    public function getStock(?int $warehouseId = null)
     {
-        return $this->stock->query()
-            ->with('inventories')
-            ->where('warehouse_id', $this->wareHouseID)
+        $query = $this->stock->query()
+            ->with('inventories');
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query
             ->orderBy('updated_at', 'desc')
             ->useFilters()
             ->dynamicPaginate();
@@ -33,26 +38,44 @@ class StockService
     {
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             try {
-                return DB::transaction(function () use ($data) {
+                return DB::transaction(function () use ($data): Stock {
+                    $warehouseId = isset($data['warehouse_id'])
+                        ? (int) $data['warehouse_id']
+                        : $this->wareHouseID;
+
+                    if ($warehouseId === null) {
+                        throw ValidationException::withMessages([
+                            'warehouse_id' => 'A warehouse is required.',
+                        ]);
+                    }
+
                     $stock = $this->stock->create(
                         array_merge(
-                            Arr::except($data, 'inventory'),
-                            ['warehouse_id' => auth()->user()?->warehouses()->first()?->id,]
+                            Arr::except($data, ['inventory', 'warehouse_id']),
+                            ['warehouse_id' => $warehouseId]
                         )
                     );
 
-                    $inventoryRows = array_map(static function (array $item): array {
-                        $item['quantity_on_hand'] = $item['actual_received'] ?? 0;
+                    $inventoryRows = array_map(
+                        static function (array $item): array {
+                            $item = Arr::except($item, ['warehouse_id']);
+                            $item['quantity_on_hand'] =
+                                $item['actual_received'] ?? 0;
 
-                        return $item;
-                    }, $data['inventory']);
+                            return $item;
+                        },
+                        $data['inventory']
+                    );
 
                     $stock->inventories()->createMany($inventoryRows);
 
                     return $stock->load('inventories');
                 });
             } catch (QueryException $exception) {
-                if (! $this->isDuplicateBatchNumber($exception) || $attempt === 3) {
+                if (
+                    !$this->isDuplicateBatchNumber($exception)
+                    || $attempt === 3
+                ) {
                     throw $exception;
                 }
             }
@@ -61,26 +84,46 @@ class StockService
         throw new \LogicException('Unable to create stock.');
     }
 
+
     private function isDuplicateBatchNumber(QueryException $exception): bool
     {
         return $exception->getCode() === '23000'
             && str_contains($exception->getMessage(), 'stocks_batch_no_unique');
     }
 
-    public function findById(int $id): ?Stock
-    {
-        return $this->stock->with(['inventories'])->find($id);
+    public function findById(
+        int $id,
+        ?int $warehouseId = null
+    ): ?Stock {
+        $query = $this->stock->query()
+            ->with(['inventories']);
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        return $query->find($id);
     }
 
     public function updateStock(array $data, Stock $stock): Stock
     {
-        return DB::transaction(function () use ($data, $stock) {
-            // Serialize concurrent edits of the same stock
-            $stock = $this->stock->whereKey($stock->getKey())->lockForUpdate()->firstOrFail();
+        return DB::transaction(function () use ($data, $stock): Stock {
+            $stock = $this->stock
+                ->whereKey($stock->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            $stock->update(Arr::except($data, 'inventory'));
+            $warehouseId = isset($data['warehouse_id'])
+                ? (int) $data['warehouse_id']
+                : (int) $stock->warehouse_id;
 
-            // Only touch lines if the client sent them (supports header-only PATCH)
+            $stock->update(
+                array_merge(
+                    Arr::except($data, ['inventory', 'warehouse_id']),
+                    ['warehouse_id' => $warehouseId]
+                )
+            );
+
             if (array_key_exists('inventory', $data)) {
                 $this->syncInventories($stock, $data['inventory']);
             }
@@ -89,37 +132,53 @@ class StockService
         });
     }
 
-    private function syncInventories(Stock $stock, array $lines): void
-    {
-        // Scoped to THIS stock, so a client can't hijack another stock's line by passing its ID
-        $existing = $stock->inventories()->get()->keyBy('id');
+    private function syncInventories(
+        Stock $stock,
+        array $lines
+    ): void {
+        $existing = $stock->inventories()
+            ->get()
+            ->keyBy('id');
+
         $keepIds = [];
 
         foreach ($lines as $line) {
             $id = $line['id'] ?? null;
+            $line = Arr::except($line, ['warehouse_id']);
 
             if ($id === null) {
-                $line['warehouse_id'] = $this->wareHouseID;
-
                 $keepIds[] = $stock->inventories()->create($line)->id;
-
                 continue;
             }
 
             $inventory = $existing->get($id)
-                ?? throw (new ModelNotFoundException)->setModel(Inventory::class, [$id]);
+                ?? throw (new ModelNotFoundException)
+                    ->setModel(Inventory::class, [$id]);
 
-            $inventory->update(Arr::except($line, 'id'));
+            $inventory->update(Arr::except($line, ['id']));
             $keepIds[] = $inventory->id;
         }
 
-        // Soft-delete lines the client removed
-        $stock->inventories()->whereNotIn('id', $keepIds)->delete();
+        $stock->inventories()
+            ->whereNotIn('id', $keepIds)
+            ->delete();
     }
 
-    public function destroyStock(int $id): void
-    {
-        $stock = $this->stock->withTrashed()->find($id);
+
+    public function destroyStock(
+        int $id,
+        ?int $warehouseId = null
+    ): void {
+        $query = $this->stock
+            ->withTrashed()
+            ->whereKey($id);
+
+        if ($warehouseId !== null) {
+            $query->where('warehouse_id', $warehouseId);
+        }
+
+        $stock = $query->firstOrFail();
+
         if ($stock->trashed()) {
             $stock->restore();
         } else {
@@ -129,15 +188,6 @@ class StockService
 
     public function getStockOnHand(?int $warehouseId = null)
     {
-        // Use the supplied warehouse ID, or fall back to the user's warehouse.
-        $warehouseId ??= $this->wareHouseID;
-
-        if ($warehouseId === null) {
-            throw ValidationException::withMessages([
-                'warehouse_id' => 'A warehouse is required.',
-            ]);
-        }
-
         $movedQuantity = <<<'SQL'
         COALESCE((
             SELECT SUM(mi.quantity)
@@ -153,12 +203,18 @@ class StockService
             "{$remainingStock} > 0"
         );
 
-        $stocks = $this->stock->query()
-            ->where('warehouse_id', $warehouseId)
+        $stockQuery = $this->stock->query();
+
+        if ($warehouseId !== null) {
+            $stockQuery->where('warehouse_id', $warehouseId);
+        }
+
+        // Fetch all matching stock rows before grouping items, so pagination
+        // cannot leave batches out of the on-hand totals.
+        $stocks = $stockQuery
             ->whereHas('inventories', $hasRemainingStock)
             ->with([
                 'inventories' => static function ($query) use (
-                    $movedQuantity,
                     $remainingStock
                 ) {
                     $query->addSelect('inventories.*')
@@ -173,12 +229,13 @@ class StockService
             ->orderByDesc('received_date')
             ->orderByDesc('id')
             ->useFilters()
-            ->dynamicPaginate();
+            ->get();
 
         $inventoryRecords = $stocks->flatMap(function ($stock) {
             return $stock->inventories->map(function ($inventory) use ($stock) {
                 $inventory->setAttribute('source_stock', [
                     'id' => $stock->id,
+                    'warehouse_id' => $stock->warehouse_id,
                     'batch_no' => $stock->batch_no,
                     'received_date' => $stock->received_date,
                     'supplier_name' => $stock->supplier_name,
@@ -189,8 +246,19 @@ class StockService
         });
 
         return $inventoryRecords
-            ->groupBy('item_id')
-            ->map(function ($records, $itemId) {
+            ->groupBy(function ($inventory) use ($warehouseId) {
+                $itemId = $inventory->item_id;
+
+                // Keep warehouse totals comparable to the warehouse summary.
+                if ($warehouseId === null) {
+                    return $inventory->source_stock['warehouse_id']
+                        .':'
+                        .$itemId;
+                }
+
+                return (string) $itemId;
+            })
+            ->map(function ($records) {
                 $availableRecord = $records->first(
                     fn ($inventory) =>
                         (float) $inventory->getRawOriginal('remaining_stock') > 0
@@ -199,7 +267,8 @@ class StockService
                 $firstRecord = $records->first();
 
                 return [
-                    'item_id' => (int) $itemId,
+                    'warehouse_id' => $firstRecord->source_stock['warehouse_id'],
+                    'item_id' => (int) $firstRecord->item_id,
                     'inventory_id' => $availableRecord?->id,
                     'item_code' => $firstRecord->item->code,
                     'item_name' => $firstRecord->item->name,

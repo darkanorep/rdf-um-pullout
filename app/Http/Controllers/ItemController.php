@@ -23,7 +23,7 @@ class ItemController extends Controller
 
         return $items instanceof LengthAwarePaginator
             ? $items->through(fn($item) => new ItemResource($item))
-            : $this->responseSuccess('Roles retrieved successfully.', ItemResource::collection($items));
+            : $this->responseSuccess('Items retrieved successfully.', ItemResource::collection($items));
     }
 
     public function store(ItemRequest $request) {

@@ -26,6 +26,7 @@ class MiscellaneousReceiptRequest extends FormRequest
             'transaction_date' => ['required', 'date'],
             'description' => ['required', 'string'],
             'remarks' => ['required', 'string'],
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
             'miscellaneous_inventory' => 'array|required',
             'miscellaneous_inventory.*.item_id' => 'integer|required|exists:items,id',
             'miscellaneous_inventory.*.uom_id' => 'integer|required|exists:unit_of_measurements,id',

@@ -26,6 +26,7 @@ class MoveOrderRequest extends FormRequest
             'date' => ['required', 'date'],
             'description' => ['required', 'string'],
             'remarks' => ['required', 'string'],
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
             'move_inventory' => ['required', 'array', 'min:1'],
             'move_inventory.*.item_id' => [
                 'required',

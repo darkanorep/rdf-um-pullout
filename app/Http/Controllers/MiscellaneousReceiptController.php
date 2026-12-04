@@ -10,23 +10,41 @@ use Illuminate\Http\Request;
 
 class MiscellaneousReceiptController extends Controller
 {
-    public function __construct(private readonly MiscellaneousReceiptsService $miscellaneousReceiptsService) {}
+    public function __construct(
+        private readonly MiscellaneousReceiptsService $miscellaneousReceiptsService
+    ) {}
 
-    public function index() {
-        $miscellaneousReceipts = $this->miscellaneousReceiptsService->getMiscellaneousReceipts();
+    public function index(Request $request)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $miscellaneousReceipts = $this->miscellaneousReceiptsService
+            ->getMiscellaneousReceipts($warehouseId);
 
         if ($miscellaneousReceipts->isEmpty()) {
-            return $this->responseNotFound(message: 'No miscellaneous receipts found.');
+            return $this->responseNotFound(
+                message: 'No miscellaneous receipts found.'
+            );
         }
 
         return $this->responseSuccess(
             message: 'Miscellaneous Receipts retrieved successfully.',
-            data: MiscellaneousReceiptResource::collection($miscellaneousReceipts)
+            data: MiscellaneousReceiptResource::collection(
+                $miscellaneousReceipts
+            )
         );
     }
-    public function store(MiscellaneousReceiptRequest $request) {
-        $data = $request->validated();
-        $miscellaneousReceipt = $this->miscellaneousReceiptsService->storeMiscellaneousReceipt($data);
+
+    public function store(MiscellaneousReceiptRequest $request)
+    {
+        $miscellaneousReceipt = $this->miscellaneousReceiptsService
+            ->storeMiscellaneousReceipt($request->validated());
 
         return $this->responseCreated(
             message: 'Miscellaneous Receipt created successfully.',
@@ -34,11 +52,23 @@ class MiscellaneousReceiptController extends Controller
         );
     }
 
-    public function show(int $id) {
-        $miscellaneousReceipt = $this->miscellaneousReceiptsService->findById($id);
+    public function show(Request $request, int $id)
+    {
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
 
-        if (! $miscellaneousReceipt) {
-            return $this->responseNotFound(message: 'Miscellaneous Receipt not found.');
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $miscellaneousReceipt = $this->miscellaneousReceiptsService
+            ->findById($id, $warehouseId);
+
+        if (!$miscellaneousReceipt) {
+            return $this->responseNotFound(
+                message: 'Miscellaneous Receipt not found.'
+            );
         }
 
         return $this->responseSuccess(
@@ -47,19 +77,36 @@ class MiscellaneousReceiptController extends Controller
         );
     }
 
-    public function update(MiscellaneousReceiptRequest $request, MiscellaneousReceipt $miscellaneousReceipt) {
-        $data = $request->validated();
-        $updatedMiscellaneousReceipt = $this->miscellaneousReceiptsService->updateMiscellaneousReceipt($data, $miscellaneousReceipt);
+    public function update(
+        MiscellaneousReceiptRequest $request,
+        MiscellaneousReceipt $miscellaneousReceipt
+    ) {
+        $updatedMiscellaneousReceipt = $this->miscellaneousReceiptsService
+            ->updateMiscellaneousReceipt(
+                $request->validated(),
+                $miscellaneousReceipt
+            );
 
         return $this->responseAccepted(
             message: 'Miscellaneous Receipt updated successfully.',
-            data: new MiscellaneousReceiptResource($updatedMiscellaneousReceipt)
+            data: new MiscellaneousReceiptResource(
+                $updatedMiscellaneousReceipt
+            )
         );
     }
 
-    public function destroy(int $id)
+    public function destroy(Request $request, int $id)
     {
-        $this->miscellaneousReceiptsService->deleteMiscellaneousReceipt($id);
+        $validated = $request->validate([
+            'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseId = isset($validated['warehouse_id'])
+            ? (int) $validated['warehouse_id']
+            : null;
+
+        $this->miscellaneousReceiptsService
+            ->deleteMiscellaneousReceipt($id, $warehouseId);
 
         return $this->responseAccepted(
             message: 'Miscellaneous Receipt status updated successfully.'
