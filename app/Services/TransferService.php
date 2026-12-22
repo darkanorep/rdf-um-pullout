@@ -62,6 +62,7 @@ class TransferService
         }
 
         $recipientWarehouse = Warehouse::query()->findOrFail($recipientWarehouseId);
+
         $inventoryIds = array_map(
             static fn (array $line): int => (int) $line['inventory_id'],
             $items,
@@ -95,6 +96,15 @@ class TransferService
                     ->lockForUpdate()
                     ->firstOrFail();
 
+                $itemId = (int) $selectedInventory->item_id;
+
+                $item = DB::table('items')
+                    ->select('name', 'warehouse_id')
+                    ->where('id', $itemId)
+                    ->first();
+
+                $itemName = $item?->name ?? 'Unknown item';
+
                 $stock = Stock::query()
                     ->whereKey($selectedInventory->stock_id)
                     ->lockForUpdate()
@@ -102,15 +112,22 @@ class TransferService
 
                 if ((int) $stock->warehouse_id !== (int) $senderWarehouse->getKey()) {
                     throw new AuthorizationException(
-                        'You do not own inventory '.$selectedInventory->getKey().'.'
+                        "You do not own inventory for item \"{$itemName}\"."
                     );
                 }
 
-                $itemId = (int) $selectedInventory->item_id;
+                if (
+                    ! $item
+                    || (int) $item->warehouse_id !== (int) $recipientWarehouse->getKey()
+                ) {
+                    throw ValidationException::withMessages([
+                        'items' => "Item \"{$itemName}\" is not registered in the recipient warehouse.",
+                    ]);
+                }
 
                 if (in_array($itemId, $processedItemIds, true)) {
                     throw ValidationException::withMessages([
-                        'items' => "Item {$itemId} can only appear once in a transfer request.",
+                        'items' => "Item \"{$itemName}\" can only appear once in a transfer request.",
                     ]);
                 }
 
@@ -118,8 +135,12 @@ class TransferService
 
                 $inventoryRows = Inventory::query()
                     ->where('item_id', $itemId)
-                    ->whereHas('stock', fn ($query) =>
-                    $query->where('warehouse_id', $senderWarehouse->getKey())
+                    ->whereHas(
+                        'stock',
+                        fn ($query) => $query->where(
+                            'warehouse_id',
+                            $senderWarehouse->getKey()
+                        )
                     )
                     ->withSum(
                         [
@@ -146,7 +167,7 @@ class TransferService
                 foreach ($inventoryRows as $row) {
                     if ($row->quantity_on_hand === null) {
                         throw ValidationException::withMessages([
-                            'items' => "Inventory {$row->getKey()} has no initialized on-hand balance.",
+                            'items' => "Item \"{$itemName}\" has no initialized on-hand balance.",
                         ]);
                     }
 
@@ -160,7 +181,7 @@ class TransferService
 
                 if ($requested > $totalAvailable) {
                     throw ValidationException::withMessages([
-                        'items' => "Insufficient available quantity for item {$itemId}.",
+                        'items' => "Insufficient available quantity for item \"{$itemName}\".",
                     ]);
                 }
 

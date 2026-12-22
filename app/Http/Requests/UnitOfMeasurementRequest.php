@@ -30,6 +30,7 @@ class UnitOfMeasurementRequest extends FormRequest
                 Rule::unique('unit_of_measurements', 'name')->ignore($unit)],
             'symbol' => ['required', 'string', 'max:20',
                 Rule::unique('unit_of_measurements', 'symbol')->ignore($unit)],
+            'data_type' => ['nullable', 'string', 'max:50'],
         ];
     }
 }

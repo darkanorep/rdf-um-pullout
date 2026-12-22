@@ -42,15 +42,15 @@ class MiscellaneousService
                         : $this->warehouseId();
 
                     // Only allow the user to issue stock from an assigned warehouse.
-                    $canUseWarehouse = $user?->warehouses()
-                        ->whereKey($warehouseId)
-                        ->exists();
-
-                    if (!$canUseWarehouse) {
-                        throw new \Illuminate\Auth\Access\AuthorizationException(
-                            'You are not allowed to issue stock from this warehouse.'
-                        );
-                    }
+//                    $canUseWarehouse = $user?->warehouses()
+//                        ->whereKey($warehouseId)
+//                        ->exists();
+//
+//                    if (!$canUseWarehouse) {
+//                        throw new \Illuminate\Auth\Access\AuthorizationException(
+//                            'You are not allowed to issue stock from this warehouse.'
+//                        );
+//                    }
 
                     $miscellaneous = $this->miscellaneous->create(
                         array_merge(
@@ -138,15 +138,15 @@ class MiscellaneousService
                 ? (int) $data['warehouse_id']
                 : (int) $miscellaneous->warehouse_id;
 
-            $canUseWarehouse = auth()->user()?->warehouses()
-                ->whereKey($warehouseId)
-                ->exists();
-
-            if (!$canUseWarehouse) {
-                throw new \Illuminate\Auth\Access\AuthorizationException(
-                    'You are not allowed to update an issue for this warehouse.'
-                );
-            }
+//            $canUseWarehouse = auth()->user()?->warehouses()
+//                ->whereKey($warehouseId)
+//                ->exists();
+//
+//            if (!$canUseWarehouse) {
+//                throw new \Illuminate\Auth\Access\AuthorizationException(
+//                    'You are not allowed to update an issue for this warehouse.'
+//                );
+//            }
 
             $issue = $this->miscellaneous->query()
                 ->whereKey($miscellaneous->getKey())

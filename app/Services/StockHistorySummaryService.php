@@ -430,19 +430,25 @@ class StockHistorySummaryService
     {
         $summary = $this->stockHistorySummaryQuery($warehouseId);
 
-        return DB::query()
-            ->fromSub($summary, 'user_item_summary')
+        return DB::table('items as i')
+            ->leftJoin('warehouses as w', 'w.id', '=', 'i.warehouse_id')
+            ->leftJoin('categories as c', 'c.id', '=', 'i.category_id')
+            ->leftJoin('unit_of_measurements as u', 'u.id', '=', 'i.uom_id')
+            ->leftJoinSub($summary, 'user_item_summary', function ($join) {
+                $join->on('user_item_summary.warehouse_id', '=', 'i.warehouse_id')
+                    ->on('user_item_summary.item_id', '=', 'i.id');
+            })
             ->select([
-                'user_item_summary.warehouse_id',
-                'user_item_summary.warehouse_code',
-                'user_item_summary.warehouse_name',
-                'user_item_summary.item_id',
-                'user_item_summary.item_code',
-                'user_item_summary.item_name',
-                'user_item_summary.item_category',
-                'user_item_summary.uom_id',
-                'user_item_summary.uom',
-                'user_item_summary.uom_symbol',
+                'i.warehouse_id',
+                'w.code as warehouse_code',
+                'w.name as warehouse_name',
+                'i.id as item_id',
+                'i.code as item_code',
+                'i.name as item_name',
+                'c.name as item_category',
+                'i.uom_id',
+                'u.name as uom',
+                'u.symbol as uom_symbol',
             ])
             ->selectRaw('COALESCE(SUM(user_item_summary.received), 0) AS received')
             ->selectRaw('COALESCE(SUM(user_item_summary.misc_receipt), 0) AS misc_receipt')
@@ -451,20 +457,21 @@ class StockHistorySummaryService
             ->selectRaw('COALESCE(SUM(user_item_summary.transfer_in), 0) AS transfer_in')
             ->selectRaw('COALESCE(SUM(user_item_summary.transfer_out), 0) AS transfer_out')
             ->selectRaw('COALESCE(SUM(user_item_summary.stock_on_hand), 0) AS stock_on_hand')
+            ->when($warehouseId !== null, fn ($query) => $query->where('i.warehouse_id', $warehouseId))
+            ->when($warehouseIds !== null, fn ($query) => $query->whereIn('i.warehouse_id', $warehouseIds))
             ->groupBy(
-                'user_item_summary.warehouse_id',
-                'user_item_summary.warehouse_code',
-                'user_item_summary.warehouse_name',
-                'user_item_summary.item_id',
-                'user_item_summary.item_code',
-                'user_item_summary.item_name',
-                'user_item_summary.item_category',
-                'user_item_summary.uom_id',
-                'user_item_summary.uom',
-                'user_item_summary.uom_symbol',
+                'i.warehouse_id',
+                'w.code',
+                'w.name',
+                'i.id',
+                'i.code',
+                'i.name',
+                'c.name',
+                'i.uom_id',
+                'u.name',
+                'u.symbol',
             )
-            ->when($warehouseIds !== null, fn ($query) => $query->whereIn('user_item_summary.warehouse_id', $warehouseIds))
-            ->orderBy('user_item_summary.item_name');
+            ->orderBy('i.name');
     }
 
     /** Backward-compatible alias for callers that only need the balance query. */

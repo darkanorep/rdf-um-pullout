@@ -18,6 +18,7 @@ class UnitOfMeasurementResource extends JsonResource
             'id' => $this->id,
             'symbol' => $this->symbol,
             'name' => $this->name,
+            'data_type' => $this->data_type,
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

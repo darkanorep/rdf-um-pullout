@@ -69,25 +69,14 @@ class MiscellaneousReceiptsService
                             ->where('uom_id', $line['uom_id'])
                             ->whereHas(
                                 'stock',
-                                fn ($query) => $query->where(
-                                    'warehouse_id',
-                                    $warehouseId
-                                )
+                                fn ($query) => $query->where('warehouse_id', $warehouseId)
                             )
                             ->lockForUpdate()
                             ->first();
 
-                        if (!$inventory) {
-                            throw ValidationException::withMessages([
-                                'miscellaneous_inventory' =>
-                                    "No existing inventory row found for item {$line['item_id']} in this warehouse.",
-                            ]);
+                        if ($inventory) {
+                            $inventory->increment('quantity_on_hand', $line['quantity']);
                         }
-
-                        $inventory->increment(
-                            'quantity_on_hand',
-                            $line['quantity']
-                        );
                     }
 
                     return $receipt->load('miscellaneousInventory');
