@@ -96,27 +96,13 @@ class StockHistorySummaryService
                 'user_item_summary.warehouse_code',
                 'user_item_summary.warehouse_name',
             ])
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.received), 0) AS received'
-            )
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.misc_receipt), 0) AS misc_receipt'
-            )
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.misc_issue), 0) AS misc_issue'
-            )
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.move_order), 0) AS move_order'
-            )
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.transfer_in), 0) AS transfer_in'
-            )
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.transfer_out), 0) AS transfer_out'
-            )
-            ->selectRaw(
-                'COALESCE(SUM(user_item_summary.stock_on_hand), 0) AS stock_on_hand'
-            )
+            ->selectRaw('COALESCE(SUM(user_item_summary.received), 0) AS received')
+            ->selectRaw('COALESCE(SUM(user_item_summary.misc_receipt), 0) AS misc_receipt')
+            ->selectRaw('COALESCE(SUM(user_item_summary.misc_issue), 0) AS misc_issue')
+            ->selectRaw('COALESCE(SUM(user_item_summary.move_order), 0) AS move_order')
+            ->selectRaw('COALESCE(SUM(user_item_summary.transfer_in), 0) AS transfer_in')
+            ->selectRaw('COALESCE(SUM(user_item_summary.transfer_out), 0) AS transfer_out')
+            ->selectRaw('COALESCE(SUM(user_item_summary.stock_on_hand), 0) AS stock_on_hand')
             ->when(
                 $warehouseId !== null,
                 fn ($query) => $query->where(
@@ -156,8 +142,7 @@ class StockHistorySummaryService
             ? $this->historyEventsQuery($itemIds, $warehouseId)
                 ->get()
                 ->groupBy(
-                    fn ($event) =>
-                        $event->warehouse_id.':'.$event->item_id
+                    fn ($event) => $event->warehouse_id.':'.$event->item_id
                 )
             : collect();
 
@@ -196,6 +181,8 @@ class StockHistorySummaryService
                                 'uom_id' => $itemRow->uom_id,
                                 'uom' => $itemRow->uom,
                                 'uom_symbol' => $itemRow->uom_symbol,
+                                'buffer_level' => $itemRow->buffer_level,
+                                'stock_color' => $itemRow->stock_color,
                             ];
 
                             foreach ($quantityFields as $field) {
@@ -214,8 +201,7 @@ class StockHistorySummaryService
 
                                 $item['history'] = $events->map(
                                     function (object $event) use (&$balance) {
-                                        $event->reference =
-                                            ucfirst(
+                                        $event->reference = ucfirst(
                                                 str_replace(
                                                     '_',
                                                     ' ',
@@ -251,10 +237,8 @@ class StockHistorySummaryService
 
                     foreach ($quantityFields as $field) {
                         if ($field === 'stock_on_hand') {
-                            // Derive the warehouse total from the returned item rows.
                             $totalMilli = $items->sum(
-                                fn (array $item) =>
-                                $this->toMilliQuantity(
+                                fn (array $item) => $this->toMilliQuantity(
                                     (string) $item['stock_on_hand']
                                 )
                             );
@@ -426,8 +410,10 @@ class StockHistorySummaryService
     }
 
     /** Item-level movement totals for one or more warehouses. */
-    public function stockWarehouseItemSummaryQuery(?int $warehouseId = null, ?array $warehouseIds = null): QueryBuilder
-    {
+    public function stockWarehouseItemSummaryQuery(
+        ?int $warehouseId = null,
+        ?array $warehouseIds = null,
+    ): QueryBuilder {
         $summary = $this->stockHistorySummaryQuery($warehouseId);
 
         return DB::table('items as i')
@@ -445,6 +431,7 @@ class StockHistorySummaryService
                 'i.id as item_id',
                 'i.code as item_code',
                 'i.name as item_name',
+                'i.buffer_level',
                 'c.name as item_category',
                 'i.uom_id',
                 'u.name as uom',
@@ -457,8 +444,22 @@ class StockHistorySummaryService
             ->selectRaw('COALESCE(SUM(user_item_summary.transfer_in), 0) AS transfer_in')
             ->selectRaw('COALESCE(SUM(user_item_summary.transfer_out), 0) AS transfer_out')
             ->selectRaw('COALESCE(SUM(user_item_summary.stock_on_hand), 0) AS stock_on_hand')
-            ->when($warehouseId !== null, fn ($query) => $query->where('i.warehouse_id', $warehouseId))
-            ->when($warehouseIds !== null, fn ($query) => $query->whereIn('i.warehouse_id', $warehouseIds))
+            ->selectRaw("
+            CASE
+                WHEN i.buffer_level IS NULL THEN 'green'
+                WHEN COALESCE(SUM(user_item_summary.stock_on_hand), 0) <= i.buffer_level / 2 THEN 'red'
+                WHEN COALESCE(SUM(user_item_summary.stock_on_hand), 0) < i.buffer_level THEN 'orange'
+                ELSE 'green'
+            END AS stock_color
+        ")
+            ->when(
+                $warehouseId !== null,
+                fn ($query) => $query->where('i.warehouse_id', $warehouseId)
+            )
+            ->when(
+                $warehouseIds !== null,
+                fn ($query) => $query->whereIn('i.warehouse_id', $warehouseIds)
+            )
             ->groupBy(
                 'i.warehouse_id',
                 'w.code',
@@ -466,6 +467,7 @@ class StockHistorySummaryService
                 'i.id',
                 'i.code',
                 'i.name',
+                'i.buffer_level',
                 'c.name',
                 'i.uom_id',
                 'u.name',
