@@ -8,7 +8,7 @@ class CustomerService
 {
     public function __construct(private readonly Customer $customer) {}
 
-    public function getCustomers($warehouseId = null)
+    public function getCustomers()
     {
         return $this->customer->query()
             ->orderBy('updated_at', 'desc')

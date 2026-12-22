@@ -6,7 +6,7 @@ namespace App\Filters;
 
 use Essa\APIToolKit\Filters\QueryFilters;
 
-class CustomerFilters extends QueryFilters
+class CustomerFilters extends BaseFilters
 {
     protected array $allowedFilters = ['code', 'name'];
 
