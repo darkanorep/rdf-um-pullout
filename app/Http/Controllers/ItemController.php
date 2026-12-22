@@ -57,7 +57,7 @@ class ItemController extends Controller
         $updatedItem = $this->itemService->updateItem($data, $item);
 
         return $this->responseAccepted(
-            message: 'Role updated successfully.',
+            message: 'Item updated successfully.',
             data: new ItemResource($updatedItem)
         );
     }

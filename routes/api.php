@@ -18,6 +18,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::resource('units-of-measurement', \App\Http\Controllers\UnitOfMeasurementController::class)->only(['index', 'store', 'show', 'update', 'destroy'])
         ->parameters(['units-of-measurement' => 'unitOfMeasurement']);
     Route::resource('warehouses', \App\Http\Controllers\WarehouseController::class)->only(['index', 'store', 'show', 'update', 'destroy']);
+    Route::resource('customers', \App\Http\Controllers\CustomerController::class)->only(['index', 'store', 'show', 'update', 'destroy']);
     Route::post('account-titles/sync', [\App\Http\Controllers\AccountTitleController::class, 'sync']);
     Route::get('account-titles', [\App\Http\Controllers\AccountTitleController::class, 'index']);
     Route::post('charges/sync', [\App\Http\Controllers\ChargeController::class, 'sync']);
