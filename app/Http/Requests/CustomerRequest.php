@@ -30,7 +30,12 @@ class CustomerRequest extends FormRequest
                 'max:255',
                 Rule::unique('customers', 'code')->ignore($this->route('customer')),
             ],
-            'name' => ['required', 'string', 'max:255'],
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('customers', 'name')->ignore($this->route('customer')),
+            ],
         ];
     }
 }

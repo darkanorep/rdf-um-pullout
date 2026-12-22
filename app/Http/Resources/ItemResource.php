@@ -19,6 +19,8 @@ class ItemResource extends JsonResource
             'code' => $this->code,
             'name' => $this->name,
             'slug' => $this->slug,
+            'unit_cost' => $this->unit_cost,
+            'buffer_level' => $this->buffer_level,
             'uom' => new UnitOfMeasurementResource($this->whenLoaded('unitOfMeasurement')),
             'category' => new CategoryResource($this->whenLoaded('category')),
             'warehouse' => new WarehouseResource($this->whenLoaded('warehouse')),
